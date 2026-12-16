@@ -1,0 +1,16 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+
+# Node (tests only; the site itself has no runtime dependencies)
+node_modules/
+npm-debug.log*
+
+# Local tooling / scratch
+.vscode/
+.idea/
+.tmp/
+*.log

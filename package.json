@@ -1,0 +1,11 @@
+{
+  "name": "signal-desk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SIGNAL DESK · 世界信号台 — a zero-build static live TV directory that plays public playlists directly in the browser.",
+  "scripts": {
+    "test": "node --test",
+    "start": "python -m http.server 8000"
+  }
+}
