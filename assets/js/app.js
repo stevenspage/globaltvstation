@@ -653,13 +653,26 @@ function createChannelCard(channel) {
 
   const onAir = makeEl('span', 'plate__onair', 'ON AIR');
   onAir.hidden = !onAirNow;
+
+  // Availability badge: hidden until the visible-channel check starts or a
+  // cached result exists. It sits on the plate's top-right corner and yields
+  // to ON AIR while the channel is actually playing.
+  const availBadge = makeEl('span', 'plate__avail');
+  availBadge.hidden = true;
+  availBadge.setAttribute('aria-hidden', 'true');
+
   const plateLogo = makeEl('span', 'plate__logo');
   plateLogo.append(createLogo(channel));
-  screen.append(onAir, plateLogo);
+  screen.append(onAir, availBadge, plateLogo);
 
   const body = makeEl('span', 'channel-card__body');
   const name = makeEl('span', 'channel-card__name', channel.name);
   name.title = channel.name;
+
+  // Small mobile badge, placed beside the title.
+  const availLine = makeEl('span', 'plate__avail plate__avail--inline');
+  availLine.hidden = true;
+  availLine.setAttribute('aria-hidden', 'true');
 
   const meta = makeEl('span', 'channel-card__meta');
   const metaParts = [makeEl('span', 'channel-card__meta-item', categoryLabel(channel.primaryGroup))];
@@ -680,8 +693,10 @@ function createChannelCard(channel) {
   // remaining invisible in layout.
   for (const part of metaParts) meta.append(part, ' ');
 
-  body.append(name, meta);
+  body.append(name, availLine, meta);
   button.append(screen, body);
+  button._availBadge = availBadge;
+  button._availLine = availLine;
   return button;
 }
 
@@ -876,6 +891,80 @@ function setCheckEntry(entry) {
   state.check.results.set(entry.id, entry);
 }
 
+/** Text for a card badge, sharing the wording rules of the result panel. */
+function describeAvailability(entry, channel) {
+  const status = entry?.status || 'queued';
+  const meta = CHECK_STATUS_META[status] || CHECK_STATUS_META.unknown;
+  const code = entry?.code || '';
+  const reason = CHECK_REASON_TEXT[code] || '';
+  let statusText = meta.label;
+
+  if (status === 'broken' && entry.httpStatus) statusText = `HTTP ${entry.httpStatus}`;
+  else if (reason && status !== 'ok') statusText = reason;
+  if (entry?.cached && status === 'ok') statusText = `${meta.label}（缓存）`;
+
+  const fullReason = reason && status !== 'ok' && statusText !== reason
+    ? `${reason}（${statusText}）`
+    : statusText;
+
+  return {
+    status,
+    className: meta.className,
+    badge: meta.short,
+    detail: fullReason,
+    full: channel ? `${channel.name}：${fullReason}` : fullReason,
+  };
+}
+
+/** Paint (or hide) the corner/inline badge on a card. */
+function paintCardAvailability(card, entry, channel) {
+  const badge = card._availBadge;
+  const inline = card._availLine;
+  if (!badge) return;
+
+  if (!entry) {
+    badge.hidden = true;
+    badge.removeAttribute('data-status');
+    badge.title = '';
+    if (inline) {
+      inline.hidden = true;
+      inline.removeAttribute('data-status');
+      inline.title = '';
+    }
+    return;
+  }
+
+  const info = describeAvailability(entry, channel);
+  const onAirNow = card.getAttribute('aria-current') === 'true'
+    && (state.player?.state === 'playing' || state.player?.state === 'buffering');
+
+  for (const node of [badge, inline]) {
+    if (!node) continue;
+    node.hidden = false;
+    node.className = `plate__avail is-${info.className}${node === inline ? ' plate__avail--inline' : ''}`;
+    node.dataset.status = info.status;
+    node.textContent = info.badge;
+    node.title = info.full;
+  }
+
+  // While a channel is actually on air its corner shows ON AIR instead.
+  badge.hidden = onAirNow;
+  if (inline) inline.hidden = !onAirNow ? false : true;
+}
+
+/**
+ * Sync badges for every rendered card. Called on UI updates, selection
+ * changes and on each progress frame while a check is running.
+ */
+function syncCardAvailability() {
+  for (const card of dom.guideGrid.querySelectorAll('.channel-card[data-channel-id]')) {
+    const id = card.dataset.channelId;
+    const entry = state.check.results.get(id) || null;
+    paintCardAvailability(card, entry, getChannelById(id));
+    card.classList.toggle('has-avail', Boolean(entry));
+  }
+}
+
 function updateAvailabilityUI() {
   const hasVisible = getVisibleCheckIds().length > 0;
   const hasResults = state.check.results.size > 0;
@@ -895,6 +984,7 @@ function updateAvailabilityUI() {
   if (!state.check.running) {
     updateResultSummary(state.view?.total ?? 0, state.view?.visibleCount ?? 0, state.view?.remaining ?? 0);
   }
+  syncCardAvailability();
 }
 
 function updateCheckPanel() {
@@ -1009,7 +1099,11 @@ async function runVisibleCheck({ force = false } = {}) {
   const runIds = state.check.runIds;
 
   await runWithin(fresh, async (id) => {
-    if (signal.aborted) return { status: 'cancelled' };
+    if (signal.aborted) {
+      // Items that never started stay "已取消" on screen (not queued).
+      if (runIds.has(id)) state.check.results.set(id, { id, status: 'cancelled' });
+      return { status: 'cancelled' };
+    }
 
     const channel = getChannelById(id);
     if (!channel) return { status: 'invalid', code: 'missing' };
@@ -1055,8 +1149,17 @@ async function runVisibleCheck({ force = false } = {}) {
   state.check.running = false;
   state.check.cancelled = signal.aborted;
 
-  // Channels that were cancelled before they started stay "已取消" only on
-  // screen; they are not cached and can be checked again later.
+  // Anything still queued after a cancel is shown as "已取消" (never as a
+  // finished result, never cached); it can be checked again later.
+  if (signal.aborted) {
+    for (const id of ids) {
+      const entry = state.check.results.get(id);
+      if (!entry || entry.status === 'queued' || entry.status === 'running') {
+        state.check.results.set(id, { id, status: 'cancelled' });
+      }
+    }
+  }
+
   updateAvailabilityUI();
   if (dom.checkVisible) dom.checkVisible.disabled = false;
 
@@ -1070,6 +1173,7 @@ function updateCheckTilesThrottled() {
   checkTileFrame = window.requestAnimationFrame(() => {
     checkTileFrame = null;
     updateCheckPanel();
+    syncCardAvailability();
   });
 }
 
@@ -1104,6 +1208,7 @@ function closeCheckPanel() {
   dom.checkPanel.hidden = true;
   if (dom.checkVisible) dom.checkVisible.disabled = false;
   updateResultSummary(state.view?.total ?? 0, state.view?.visibleCount ?? 0, state.view?.remaining ?? 0);
+  syncCardAvailability();
 }
 
 function syncSelectedMarkers() {
@@ -1120,6 +1225,9 @@ function syncSelectedMarkers() {
       marker.hidden = !(active && onAirNow);
     }
   }
+
+  // Playing cards show ON AIR instead of their availability badge.
+  syncCardAvailability();
 }
 
 /* -------------------------------------------------------------------------- */

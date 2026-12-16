@@ -1888,6 +1888,64 @@ ul {
   background: currentColor;
 }
 
+/* Availability badge (only shown after a check was started or cached) */
+
+.plate__avail {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  max-width: 46%;
+  height: 19px;
+  padding: 0 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(21, 24, 28, 0.86);
+  color: #f2eee4;
+  font-family: var(--font-mono);
+  font-size: 0.54rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.plate__avail.is-ok { background: var(--ok); color: #06220f; }
+.plate__avail.is-broken { background: var(--onair); color: #240705; }
+.plate__avail.is-blocked { background: var(--warn); color: #2a1c00; }
+.plate__avail.is-invalid { background: #d7d0c1; color: #1f2328; }
+.plate__avail.is-unknown { background: rgba(21, 24, 28, 0.86); color: #f2eee4; }
+
+.plate__avail.is-running { background: var(--warn); color: #2a1c00; }
+.plate__avail.is-running::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.15s ease-in-out infinite;
+}
+
+.plate__avail[data-status="queued"] {
+  opacity: 0.72;
+}
+
+.plate__avail[data-status="cancelled"] {
+  opacity: 0.72;
+}
+
+.plate__avail--inline {
+  display: none;
+}
+
 .plate__logo {
   position: relative;
   z-index: 1;
@@ -2556,6 +2614,29 @@ ul {
 
   .plate__logo .logo__fallback {
     font-size: 1.75rem;
+  }
+
+  /* On compact cards the availability badge sits under the title instead of
+     on the small logo plate. */
+  .plate__avail[hidden] {
+    display: none !important;
+  }
+
+  .channel-card__screen .plate__avail:not(.plate__avail--inline) {
+    display: none;
+  }
+
+  .plate__avail--inline {
+    display: inline-flex;
+    position: static;
+    align-self: flex-start;
+    max-width: 100%;
+    height: 18px;
+    padding: 0 6px;
+    font-size: 0.52rem;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .channel-card__body {
