@@ -20,7 +20,10 @@ export const STALL_TIMEOUT_MS = 20000;
 
 /** How many backup sources are probed at the same time (and how many we try at most). */
 export const FAILOVER_CONCURRENCY = 3;
-export const FAILOVER_MAX_ATTEMPTS = 9;
+// Number of *failed* candidate sources per automatic failover run, not the
+// count of successful connections. Keep a bounded 3-per-batch schedule while
+// allowing merged cards with more than nine dead addresses to reach a backup.
+export const FAILOVER_MAX_ATTEMPTS = 15;
 
 /** "Unavailable" error codes that justify trying another source of the same channel. */
 const FALLBACK_ERROR_CODES = new Set([
@@ -303,6 +306,7 @@ export class PlayerController extends EventTarget {
     this.engine = null;
     this.attempt = 0;
     this._emittedChannelId = null;
+    this._emittedSourceId = '';
     this._connectTimer = null;
     this._stallTimer = null;
     this._lastProgressAt = 0;
@@ -906,9 +910,9 @@ export class PlayerController extends EventTarget {
       const run = this._failoverRun || this._startFailoverRun();
       const remaining = allCandidates.filter((item) => {
         const key = item.channelId || item.url;
-        return !run.tried.has(key) && !(item.url === channel.url && item.tvgId === channel.tvgId);
+        return !run.tried.has(key) && item.url !== channel.url;
       });
-      if (remaining.length > 0 && run.tried.size < run.maxAttempts) {
+      if (remaining.length > 0 && run.failed < run.maxAttempts) {
         this._setState('connecting', { reason: 'failover', sourceLabel: this._sourceLabel, error });
         this._probeAndUseFallbacks(run, channel, remaining);
         return;
@@ -943,6 +947,7 @@ export class PlayerController extends EventTarget {
     this._failoverRun = {
       runId: this.attempt + 1,
       tried: new Map(),
+      failed: 0,
       controller: new AbortController(),
       maxAttempts: FAILOVER_MAX_ATTEMPTS,
     };
@@ -997,6 +1002,7 @@ export class PlayerController extends EventTarget {
         batchController.abort(); // stop the other probes in this batch
       } else {
         run.tried.set(key, probe.status || 'failed');
+        run.failed += 1;
       }
       return { status: probe.status, item, probe };
     }, {
@@ -1020,10 +1026,9 @@ export class PlayerController extends EventTarget {
 
     const remaining = (channel.fallbacks || []).filter((item) => {
       const key = item.channelId || item.url;
-      return item && item.url && !run.tried.has(key) && !(item.url === channel.url && item.tvgId === channel.tvgId);
+      return item && item.url && !run.tried.has(key) && item.url !== channel.url;
     });
-    const triedCount = [...run.tried.values()].filter((value) => value === 'ok' || value === 'failed').length;
-    if (remaining.length > 0 && triedCount < run.maxAttempts) {
+    if (remaining.length > 0 && run.failed < run.maxAttempts) {
       this._probeAndUseFallbacks(run, channel, remaining);
       return;
     }
@@ -1035,16 +1040,19 @@ export class PlayerController extends EventTarget {
     if (this._failoverRun === run) this._failoverRun = null;
     if (winner) {
       const original = this.channel?.originalChannel || this.channel;
-      // Backup entries are catalog channels: give them the full channel shape
-      // (id, name, region, protocol, probeTs, ...) so the player can use them.
+      // Backup entries are raw source records. Use their own protocol/scheme
+      // while retaining the merged card's stable identity and source order.
       const { channelId, ...rest } = winner;
       const backup = {
         ...original,
         ...rest,
         id: original?.id || 'backup',
-        name: winner.name || original?.name,
+        name: original?.name || winner.name,
         originalChannel: original,
+        fallbacks: original?.fallbacks || [],
+        sourceId: channelId || rest.id || '',
         sourceUrl: winner.url,
+        sourceLabel: winner.title || '备用源',
         sourceTvgId: winner.tvgId || original?.tvgId,
       };
       this._sourceLabel = winner.title || '备用源';
@@ -1104,14 +1112,16 @@ export class PlayerController extends EventTarget {
   _setState(state, extra = {}) {
     const previousState = this.state;
     const channelId = this.channel?.id ?? null;
+    const sourceKey = this.channel ? (this.channel.sourceId || this.channel.id || '') : '';
     const stateChanged = previousState !== state;
-    const channelChanged = this._emittedChannelId !== channelId;
+    const channelChanged = this._emittedChannelId !== channelId || this._emittedSourceId !== sourceKey;
 
     this.state = state;
 
     if (!stateChanged && !channelChanged) return;
 
     this._emittedChannelId = channelId;
+    this._emittedSourceId = sourceKey;
     this.dispatchEvent(new CustomEvent('statechange', {
       detail: {
         state,

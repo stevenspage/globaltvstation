@@ -25,6 +25,7 @@ export function normalizeSearch(value) {
 export function buildSearchText(channel) {
   const parts = [
     channel.name,
+    ...(channel.sourceNames ?? []),
     channel.title,
     channel.tvgId,
     channel.region,
@@ -46,12 +47,40 @@ export function buildSearchText(channel) {
   return normalizeSearch(parts.filter(Boolean).join(' '));
 }
 
+/** Channel identity independent of an optional "@signal" suffix. Empty IDs stay separate. */
+export function getChannelBase(tvgId) {
+  return String(tvgId ?? '').trim().split('@')[0].toLowerCase();
+}
+
+function fallbacksFrom(channel, group) {
+  return group
+    .filter((other) => other !== channel && other.url && other.url !== channel.url)
+    .map((other) => ({
+      channelId: other.id,
+      url: other.url,
+      tvgId: other.tvgId,
+      region: other.region,
+      regionLabel: other.regionLabel,
+      name: other.name,
+      quality: other.quality,
+      flags: other.flags,
+      protocol: other.protocol,
+      scheme: other.scheme,
+      probeTs: other.probeTs,
+      requiresHeaders: other.requiresHeaders,
+      primaryGroup: other.primaryGroup,
+      groups: other.groups,
+      title: other.title,
+    }));
+}
+
 /**
  * Prepare channels for display:
  * - attach region labels from config,
- * - rank configured featured IDs (first tvg-id match wins),
- * - sort featured first, then by region order and original playlist order,
- * - build facets and a channel lookup.
+ * - rank configured featured IDs (exact first, then base-id fallback),
+ * - sort raw entries featured first, then by region order and playlist order,
+ * - retain all raw sources in sources and expose one merged card per base-id,
+ * - build facets and lookups for both raw entries and merged cards.
  */
 export function buildCatalog(channels, config) {
   const regions = Array.isArray(config?.regions) ? config.regions : [];
@@ -130,47 +159,91 @@ export function buildCatalog(channels, config) {
     return a.sourceIndex - b.sourceIndex;
   });
 
-  // Group every card by the channel part of its tvg-id (before "@"): the other
-  // addresses of the same channel — including entries with a different or
-  // missing signal suffix — are its backup sources. Cards stay separate; each
-  // keeps its own primary URL and lists the remaining sources as fallbacks.
-  const byChannel = new Map();
+  // Raw playlist entries stay addressable by their stable IDs. Group by the
+  // channel part before "@": missing-signal entries, signal variants and plain
+  // reorderings belong together. Share address strings only; never overwrite
+  // a source's metadata or labels while building the merge.
+  const groups = new Map();
   for (const channel of sorted) {
-    const key = String(channel.tvgId ?? '').trim().split('@')[0].toLowerCase();
-    if (!key) continue;
-    if (!byChannel.has(key)) byChannel.set(key, []);
-    byChannel.get(key).push(channel);
+    const base = getChannelBase(channel.tvgId);
+    const key = base || `__untagged__:${channel.id}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(channel);
   }
 
-  for (const key of byChannel.keys()) {
-    const group = byChannel.get(key);
-    for (const channel of group) {
-      channel.fallbacks = group
-        .filter((other) => other !== channel)
-        .filter((other) => !(other.url === channel.url && other.tvgId === channel.tvgId))
-        .map((other) => ({
-          channelId: other.id,
-          url: other.url,
-          tvgId: other.tvgId,
-          region: other.region,
-          regionLabel: other.regionLabel,
-          name: other.name,
-          quality: other.quality,
-          flags: other.flags,
-          protocol: other.protocol,
-          scheme: other.scheme,
-          probeTs: other.probeTs,
-          requiresHeaders: other.requiresHeaders,
-          primaryGroup: other.primaryGroup,
-          groups: other.groups,
-          title: other.title,
-        }));
+  const mergedChannels = [];
+  const channelBySourceId = new Map();
+  const cardBySourceId = new Map();
+  for (const [key, group] of groups) {
+    // Featured selection on a raw row goes first; otherwise the natural feed
+    // for that channel: base id without a signal, else canonical main feed.
+    // Then keep the playlist/region order already present in the group.
+    const hint = MAIN_FEED_HINTS[key];
+    const preferred = (
+      group.find((item) => item.featuredRank !== null)
+      || group.find((item) => String(item.tvgId ?? '').trim().toLowerCase() === key)
+      || (hint && group.find((item) => (
+        String(item.tvgId ?? '').trim().toUpperCase().endsWith(`@${hint.toUpperCase()}`)
+      )))
+      || group[0]
+    );
+    const sources = [
+      preferred,
+      ...group.filter((item) => item !== preferred),
+    ].filter((source, index, all) => {
+      // Run the same logical source (same URL and same label) only once. Raw
+      // entries remain available in sorted, but are not duplicate probes.
+      const signature = `${source.url}\u0000${source.tvgId}`;
+      return all.findIndex((item) => `${item.url}\u0000${item.tvgId}` === signature) === index;
+    });
+    const card = {
+      ...preferred,
+      featuredRank: preferred.featuredRank,
+      sourceCount: sources.length,
+      sourceIds: sources.map((source) => source.id),
+      sourceNames: [...new Set(sources.map((source) => source.name).filter(Boolean))],
+      sources,
+      fallbacks: [],
+      // Unique addresses only for opening a channel. The full raw rows stay
+      // in `sources` so their individual labels/categories are searchable.
+      sourceUrls: [...new Set(sources.map((source) => source.url).filter(Boolean))],
+      tvgIds: [...new Set(group.map((source) => source.tvgId).filter(Boolean))],
+      regions: [...new Set(group.map((source) => source.region).filter(Boolean))],
+      regionLabels: [...new Set(group.map((source) => source.regionLabel).filter(Boolean))],
+      sourceGroups: [...new Set(group.flatMap((source) => source.groups ?? []))],
+      sourceFlags: [...new Set(group.flatMap((source) => source.flags ?? []))],
+      sourceQualities: [...new Set(group.map((source) => source.quality).filter(Boolean))],
+      sourceProtocols: [...new Set(group.map((source) => source.protocol).filter(Boolean))],
+    };
+    card.fallbacks = fallbacksFrom(card, sources);
+
+    // Raw source lookups for featured checks and deep links; the directory's
+    // channelById maps only the one visible card per channel.
+    for (const source of sources) {
+      channelBySourceId.set(source.id, card);
+      cardBySourceId.set(source.id, card);
     }
+    mergedChannels.push(card);
   }
 
+  // Fallbacks by source id on raw rows are intentionally not used for catalog
+  // cards; the merged card owns the failover order and the active-source map.
   for (const channel of sorted) {
-    if (!channel.fallbacks) channel.fallbacks = [];
+    channel.fallbacks = channel.fallbacks ?? [];
   }
+
+  const decoratedMerged = mergedChannels.map((card) => ({
+    ...card,
+    searchText: normalizeSearch([
+      buildSearchText(card),
+      ...card.sources.map((source) => buildSearchText(source)),
+      ...card.sources.map((source) => source.tvgId),
+      ...card.regionLabels,
+      ...(card.sourceGroups ?? []).map((group) => categoryLabel(group)),
+      ...(card.sourceFlags ?? []).map((flag) => flagLabel(flag)),
+      '频道 ' + String(card.sources.length) + ' 条线路',
+    ].filter(Boolean).join(' ')),
+  }));
 
   for (const channel of sorted) {
     channel.searchText = buildSearchText(channel);
@@ -183,15 +256,15 @@ export function buildCatalog(channels, config) {
     count: 0,
   }));
   const regionFacetIndex = new Map(regionFacets.map((region, index) => [region.code, index]));
-
-  for (const channel of sorted) {
-    const index = regionFacetIndex.get(channel.region);
-    if (index !== undefined) regionFacets[index].count += 1;
+  const regionCounts = new Map();
+  for (const card of decoratedMerged) {
+    for (const code of card.regions) regionCounts.set(code, (regionCounts.get(code) ?? 0) + 1);
   }
+  for (const facet of regionFacets) facet.count = regionCounts.get(facet.code) ?? 0;
 
   const groupCounts = new Map();
-  for (const channel of sorted) {
-    for (const group of channel.groups ?? []) {
+  for (const card of decoratedMerged) {
+    for (const group of card.sourceGroups ?? []) {
       groupCounts.set(group, (groupCounts.get(group) ?? 0) + 1);
     }
   }
@@ -205,11 +278,19 @@ export function buildCatalog(channels, config) {
     ));
 
   return {
-    channels: sorted,
-    channelById: new Map(sorted.map((channel) => [channel.id, channel])),
+    // Directory-facing one-card-per-channel view, in the order of the chosen
+    // source for each card. `sources` retains every raw entry for playback,
+    // featured matching and stable source-ID lookups.
+    channels: decoratedMerged,
+    channelById: new Map(decoratedMerged.map((channel) => [channel.id, channel])),
+    cardBySourceId,
+    channelBySourceId,
+    sources: sorted,
+    sourceById: new Map(sorted.map((source) => [source.id, source])),
     missingFeatured,
     facets: {
-      total: sorted.length,
+      total: decoratedMerged.length,
+      sources: sorted.length,
       regions: regionFacets,
       groups: groupFacets,
     },
@@ -223,8 +304,12 @@ export function filterChannels(channels, filters = {}) {
   const tokens = normalizeSearch(filters.q ?? '').split(' ').filter(Boolean);
 
   return channels.filter((channel) => {
-    if (region && channel.region !== region) return false;
-    if (group && !(channel.groups ?? []).includes(group)) return false;
+    // Merged cards carry a region set and every source category. Raw channel
+    // objects keep their own single region/category.
+    const regions = channel.regions ?? [channel.region].filter(Boolean);
+    const categories = channel.sourceGroups ?? channel.groups ?? [];
+    if (region && !regions.includes(region)) return false;
+    if (group && !categories.includes(group)) return false;
 
     if (tokens.length > 0) {
       const haystack = channel.searchText || buildSearchText(channel);

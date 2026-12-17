@@ -137,38 +137,50 @@ test('featured channel metadata matches the source playlist titles', () => {
 
 test('real data exercises every playback classification, including extensionless HLS probes', () => {
   const { catalog } = loadCatalog();
-  const protocols = new Set(catalog.channels.map((channel) => channel.protocol));
+  const protocols = new Set(catalog.sources.map((channel) => channel.protocol));
 
   assert.ok(protocols.has('hls'));
   assert.ok(protocols.has('mpegts'));
   assert.ok(protocols.has('dash'));
   assert.ok(protocols.has('unsupported'));
 
-  const bbcNews = catalog.channels.find((channel) => channel.tvgId === 'BBCNews.uk@UKHD');
+  const bbcNews = catalog.sources.find((channel) => channel.tvgId === 'BBCNews.uk@UKHD');
   assert.equal(bbcNews.protocol, 'hls');
   assert.equal(bbcNews.probeTs, true);
   assert.equal(bbcNews.scheme, 'http');
   assert.equal(getPreflightError(bbcNews, 'https:').code, 'mixed-content');
 
-  const skySportsFootball = catalog.channels.find((channel) => channel.tvgId === 'SkySportsFootball.uk@SD');
+  const skySportsFootball = catalog.sources.find((channel) => channel.tvgId === 'SkySportsFootball.uk@SD');
   assert.equal(skySportsFootball.protocol, 'mpegts');
 
-  const rtmpChannel = catalog.channels.find((channel) => channel.protocol === 'unsupported');
+  const rtmpChannel = catalog.sources.find((channel) => channel.protocol === 'unsupported');
   assert.equal(getPreflightError(rtmpChannel, 'http:').code, 'unsupported-protocol');
 });
 
 test('all playlists parse cleanly in the current data set', () => {
-  // The latest iptv-org snapshot contains "[NO PUBLIC STREAM]" placeholders
-  // (Animax Asia in in_selected.m3u / tw_selected.m3u). They are skipped with
-  // a warning instead of becoming broken cards; the rest of the data is clean.
+  // Playlists are refreshed from time to time, so assert the invariants that
+  // must always hold rather than pinning a particular upstream snapshot size.
   const { warnings, catalog } = loadCatalog();
-  // The latest selected playlists added entries for the new featured channels.
-  assert.equal(catalog.channels.length, 1381);
-  assert.equal(warnings.length, 2);
+  assert.ok(catalog.sources.length > 1000);
+  assert.equal(
+    catalog.channels.length,
+    new Set(catalog.sources.map((channel) => channel.tvgId.split('@')[0].toLowerCase())).size,
+    'directory must have exactly one card per base tvg-id',
+  );
   for (const warning of warnings) {
     assert.match(warning, /频道地址无效，已跳过/);
-    assert.ok(/in_selected\.m3u|tw_selected\.m3u/.test(warning), warning);
   }
+});
+
+test('current playlists expose Chinese editorial categories as well as regions', () => {
+  const { catalog } = loadCatalog();
+  const keys = new Set(catalog.facets.groups.map((group) => group.key));
+  for (const key of ['News', 'General', 'Sports', 'Movies', 'Kids', 'Documentary']) {
+    assert.ok(keys.has(key), `type filter missing ${key}`);
+  }
+  const sports = catalog.channels.filter((card) => card.sourceGroups.includes('Sports'));
+  assert.ok(sports.length > 0);
+  assert.equal(sports.length, catalog.facets.groups.find((group) => group.key === 'Sports').count);
 });
 
 test('every playlist channel can be given a browser availability verdict without network', async () => {
@@ -179,7 +191,7 @@ test('every playlist channel can be given a browser availability verdict without
   };
 
   let rejected = 0;
-  for (const channel of catalog.channels.slice(0, 60)) {
+  for (const channel of catalog.sources.slice(0, 60)) {
     const result = await inspectSource(channel, { pageProtocol: 'https:', fetchImpl: never });
     assert.ok(
       ['ok', 'broken', 'blocked', 'invalid', 'unknown', 'cancelled'].includes(result.status),

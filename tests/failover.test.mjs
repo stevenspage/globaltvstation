@@ -17,12 +17,13 @@ test('fallback grouping: channels sharing a tvg-id list each other as backups', 
   ];
   const catalog = buildCatalog(channels, { regions: [{ code: 'us', label: '美国' }], featured: [] });
   const cnn = catalog.channels.filter((c) => c.tvgId === 'CNN.us@SD');
-  assert.equal(cnn.length, 3);
-  for (const channel of cnn) {
-    assert.equal(channel.fallbacks.length, 2);
-    assert.ok(channel.fallbacks.every((f) => f.tvgId === 'CNN.us@SD'));
-    assert.ok(channel.fallbacks.every((f) => f.channelId !== channel.id));
-  }
+  // Directory: one card per base channel. The card's two backups are the two
+  // other raw addresses, while all raw entries keep their playlist IDs.
+  assert.equal(cnn.length, 1);
+  assert.equal(catalog.sources.filter((c) => c.tvgId === 'CNN.us@SD').length, 3);
+  assert.equal(cnn[0].fallbacks.length, 2);
+  assert.ok(cnn[0].fallbacks.every((f) => f.tvgId === 'CNN.us@SD'));
+  assert.ok(cnn[0].fallbacks.every((f) => f.channelId !== cnn[0].id));
   const other = catalog.channels.find((c) => c.tvgId === 'Other.us@SD');
   assert.deepEqual(other.fallbacks, []);
 });
@@ -45,11 +46,15 @@ test('fallback grouping: a base-id entry and its @SD entries are backups of each
   ];
   const catalog = buildCatalog(channels, { regions: [{ code: 'us', label: '美国' }], featured: [] });
   const base = catalog.channels.find((c) => c.tvgId === 'ReutersTV.us');
+  assert.equal(catalog.channels.length, 1);
   assert.equal(base.fallbacks.length, 3);
   assert.ok(base.fallbacks.some((f) => f.tvgId === 'ReutersTV.us@SD' && f.url === 'https://example.com/reuters-a.m3u8'));
-  const sd = catalog.channels.find((c) => c.url === 'https://example.com/reuters-a.m3u8');
-  assert.equal(sd.fallbacks.length, 3);
-  assert.ok(sd.fallbacks.some((f) => f.tvgId === 'ReutersTV.us'));
+  assert.ok(base.fallbacks.some((f) => f.tvgId === 'ReutersTV.us@Europe'));
+  assert.equal(base.sources.length, 4);
+  // Every raw entry remains resolvable to the same merged card.
+  const sd = catalog.sources.find((c) => c.url === 'https://example.com/reuters-a.m3u8');
+  assert.equal(catalog.cardBySourceId.get(sd.id).id, base.id);
+  assert.equal(catalog.cardBySourceId.get(sd.id).sources.length, 4);
 });
 
 test('fallback grouping: identical URL+tvg-id duplicates are not offered as backups of each other', () => {
@@ -75,5 +80,5 @@ test('fallback eligibility: only "source is unavailable" errors trigger backups'
   assert.equal(isFallbackEligibleError(null), false);
   assert.equal(isFallbackEligibleError({}), false);
   assert.equal(FAILOVER_CONCURRENCY, 3);
-  assert.equal(FAILOVER_MAX_ATTEMPTS, 9);
+  assert.equal(FAILOVER_MAX_ATTEMPTS, 15);
 });

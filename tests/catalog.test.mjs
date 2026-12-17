@@ -58,18 +58,32 @@ test('buildCatalog pins featured channels in configured order and reports missin
 
   const catalog = buildCatalog(channels, config);
 
+  // Duplicate CNNs share a base tvg-id: one directory card, raw entries kept.
   assert.deepEqual(catalog.channels.map((channel) => channel.id), [
+    'uk-bbc',
+    'us-cnn-first',
+    'us-local',
+    'uk-local',
+  ]);
+  assert.deepEqual(catalog.sources.map((channel) => channel.id), [
     'uk-bbc',
     'us-cnn-first',
     'us-local',
     'us-cnn-dupe',
     'uk-local',
   ]);
+  // The fixture's CNN entries all share the same default URL; the source
+  // count counts distinct addresses, while all raw entries remain present.
+  assert.equal(catalog.channels[1].sources.length, 1);
+  assert.equal(catalog.channels[1].fallbacks.length, 0);
+  assert.equal(catalog.sources.filter((channel) => channel.tvgId === 'CNN.us@SD').length, 2);
+  assert.equal(catalog.channelById.get('us-cnn-dupe'), undefined);
+  assert.equal(catalog.sources.find((channel) => channel.id === 'us-cnn-dupe').tvgId, 'CNN.us@SD');
   assert.deepEqual(catalog.missingFeatured, ['MISSING.us@SD']);
   assert.equal(catalog.channels[0].featuredRank, 0);
   assert.equal(catalog.channels[1].featuredRank, 1);
   assert.equal(catalog.channels[2].featuredRank, null);
-  assert.equal(catalog.channels[4].featuredRank, null);
+  assert.equal(catalog.channels[3].featuredRank, null);
   assert.equal(catalog.channels[0].regionLabel, '英国');
   assert.equal(catalog.channels[1].regionLabel, '美国');
   assert.equal(catalog.channelById.get('us-cnn-first').name, 'CNN');
@@ -122,6 +136,30 @@ test('filterChannels combines region, group and normalized text search with AND 
   assert.deepEqual(ids({ region: 'us', group: 'News' }), ['cafe']);
   assert.deepEqual(ids({ region: 'uk', q: 'sports' }), []);
   assert.deepEqual(ids({}), ['cafe', 'kids', 'bbc']);
+});
+
+test('merged directory cards combine base ids into one card while preserving raw sources', () => {
+  const channels = [
+    makeChannel({ id: 'base', region: 'us', tvgId: 'ReutersTV.us', name: 'Reuters TV', quality: '', groups: ['USA'], flags: [], url: 'https://example.com/reuters-base.m3u8' }),
+    makeChannel({ id: 'uk-sd', region: 'us', tvgId: 'ReutersTV.us@SD', name: 'Reuters', quality: '1080p', groups: ['News'], flags: ['geo'], url: 'https://example.com/reuters-sd.m3u8' }),
+    makeChannel({ id: 'au', region: 'uk', tvgId: 'ReutersTV.us@AU', name: 'Reuters TV AU', groups: ['News'], flags: [], url: 'https://example.com/reuters-au.m3u8' }),
+    makeChannel({ id: 'other', region: 'us', tvgId: 'Other.us@SD', name: 'Other', groups: ['News'] }),
+  ];
+  const catalog = buildCatalog(channels, { regions: REGIONS, featured: [] });
+  assert.equal(catalog.channels.length, 2);
+  assert.equal(catalog.sources.length, 4);
+  const reuters = catalog.channels.find((card) => card.name === 'Reuters TV');
+  assert.deepEqual(reuters.sourceIds, ['base', 'uk-sd', 'au']);
+  assert.equal(reuters.fallbacks.length, 2);
+  assert.deepEqual(reuters.regionLabels, ['美国', '英国']);
+  assert.deepEqual(reuters.sourceGroups, ['USA', 'News']);
+  assert.equal(catalog.cardBySourceId.get('au').id, 'base');
+  assert.equal(catalog.sourceById.get('uk-sd').id, 'uk-sd');
+  assert.deepEqual(filterChannels(catalog.channels, { region: 'uk' }).map((card) => card.id), ['base']);
+  assert.deepEqual(filterChannels(catalog.channels, { group: 'News' }).map((card) => card.id), ['base', 'other']);
+  assert.deepEqual(filterChannels(catalog.channels, { group: 'USA' }).map((card) => card.id), ['base']);
+  const featuredBase = buildCatalog(channels, { regions: REGIONS, featured: ['ReutersTV.us'] });
+  assert.equal(featuredBase.channels.find((card) => card.id === 'base').featuredRank, 0);
 });
 
 test('search normalization folds case, accents and whitespace', () => {

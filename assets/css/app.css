@@ -414,6 +414,42 @@ ul {
   gap: clamp(18px, 2.1vw, 30px);
 }
 
+@media (min-width: 1025px) {
+  /* Two-column desk: the featured card is capped to the viewport height and
+     its list scrolls inside it (no more long empty space under the player). */
+  .rundown {
+    min-height: 0;
+    max-height: min(calc(100vh - 240px), 720px);
+  }
+
+  .rundown__head {
+    flex: 0 0 auto;
+  }
+
+  .rundown__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(242, 238, 228, 0.25) transparent;
+    padding-right: 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .rundown__list::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .rundown__list::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: rgba(242, 238, 228, 0.22);
+  }
+
+  .rundown__list::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
 .player-column {
   min-width: 0;
 }
@@ -832,6 +868,12 @@ ul {
   color: var(--ink);
 }
 
+.tag--sources {
+  border-color: rgba(131, 217, 168, 0.32);
+  background: rgba(131, 217, 168, 0.075);
+  color: var(--ok);
+}
+
 .tag--warn {
   border-color: rgba(242, 184, 75, 0.33);
   background: rgba(242, 184, 75, 0.065);
@@ -1204,15 +1246,6 @@ ul {
 
 .feed--skeleton:hover {
   background: transparent;
-}
-
-.rundown__tip {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  color: var(--muted-2);
-  font-size: 0.69rem;
-  line-height: 1.45;
 }
 
 .rundown__missing {
