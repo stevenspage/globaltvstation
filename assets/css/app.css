@@ -1106,6 +1106,71 @@ ul {
   white-space: nowrap;
 }
 
+/* Featured-row availability badge (shown after the startup check or from cache) */
+
+.feed__avail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 18px;
+  padding: 0 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(242, 238, 228, 0.1);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.52rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed__avail.is-ok { background: var(--ok); color: #06220f; }
+.feed__avail.is-broken { background: var(--onair); color: #240705; }
+.feed__avail.is-blocked { background: var(--warn); color: #2a1c00; }
+.feed__avail.is-invalid { background: #d7d0c1; color: #1f2328; }
+.feed__avail.is-unknown { background: rgba(242, 238, 228, 0.12); color: var(--ink); }
+
+.feed__avail.is-running { background: var(--warn); color: #2a1c00; }
+.feed__avail.is-running::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.15s ease-in-out infinite;
+}
+
+.feed__avail[data-status="queued"],
+.feed__avail[data-status="cancelled"] {
+  opacity: 0.72;
+}
+
+.feed[aria-current="true"] .feed__avail {
+  display: none;
+}
+
+.feed[aria-current="true"] .feed__chevron {
+  display: none;
+}
+
+.rundown__summary {
+  margin-top: 10px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.03em;
+  line-height: 1.55;
+}
+
+.rundown__summary[hidden] {
+  display: none;
+}
+
 .feed__onair::before {
   content: "";
   width: 6px;
@@ -1718,13 +1783,36 @@ ul {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-width: 0;
-  padding: 7px 9px;
+  padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: rgba(7, 9, 12, 0.3);
+  color: var(--ink);
   font-size: 0.74rem;
   line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.check-tile:hover {
+  border-color: var(--line-strong);
+  background: rgba(242, 238, 228, 0.075);
+}
+
+.check-tile:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.check-tile[aria-current="true"] {
+  border-color: rgba(255, 77, 56, 0.68);
+  background: rgba(255, 77, 56, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(255, 77, 56, 0.24);
 }
 
 .check-tile__dot {
@@ -1773,6 +1861,71 @@ ul {
 }
 
 .check-tile.is-running .check-tile__status { color: var(--warn); }
+
+/* Inline action inside a result row (nested buttons are not allowed, so the
+   "检测备用源" button uses absolute positioning over the row's right edge). */
+
+.check-tile {
+  position: relative;
+}
+
+.check-tile__backup {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  z-index: 2;
+  padding: 3px 7px;
+  border: 1px solid rgba(242, 184, 75, 0.5);
+  border-radius: 999px;
+  background: rgba(20, 22, 26, 0.92);
+  color: var(--warn);
+  font-family: var(--font-mono);
+  font-size: 0.5rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.check-tile__backup:hover {
+  background: var(--warn);
+  color: #1c1300;
+}
+
+.check-tile__backup:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.check-tile[data-has-backup="true"] .check-tile__status {
+  display: none;
+}
+
+.check-tile__backupmark {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.46rem;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.guide__summary-backup {
+  color: var(--warn);
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 520px) {
+  .check-tile[data-has-backup="true"] .check-tile__name {
+    padding-right: 60px;
+  }
+}
 
 .channel-grid {
   display: grid;
@@ -2386,12 +2539,35 @@ ul {
   }
 
   .feed {
-    grid-template-columns: 22px 38px minmax(0, 1fr);
+    grid-template-columns: 22px 38px minmax(0, 1fr) auto;
     gap: 8px;
     padding: 7px 4px 7px 8px;
   }
 
+  /* Keep the signal column (badge / ON AIR) on narrow screens: the feed has
+     two columns there, so a small right-aligned status still fits. */
   .feed__signal {
+    display: flex;
+    min-width: 0;
+  }
+
+  .feed__avail {
+    position: static;
+    height: 16px;
+    padding: 0 5px;
+    font-size: 0.48rem;
+    pointer-events: none;
+  }
+
+  .feed__avail[hidden] {
+    display: none;
+  }
+
+  .feed__onair {
+    font-size: 0.48rem;
+  }
+
+  .feed__chevron {
     display: none;
   }
 
@@ -2518,7 +2694,7 @@ ul {
   }
 
   .feed {
-    grid-template-columns: 34px minmax(0, 1fr);
+    grid-template-columns: 34px minmax(0, 1fr) auto;
     gap: 8px;
     padding: 8px 4px 8px 6px;
   }

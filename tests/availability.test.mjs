@@ -206,8 +206,16 @@ test('summarizeAvailability counts every bucket', () => {
     { status: 'cancelled' }, { status: 'error' }, { status: 'weird' }, null,
   ]);
   assert.deepEqual(summary, {
-    total: 10, ok: 2, broken: 1, blocked: 1, invalid: 1, unknown: 3, cancelled: 1, error: 1,
+    total: 10, ok: 2, broken: 1, blocked: 1, invalid: 1, unknown: 3, queued: 0, cancelled: 1, error: 1,
   });
+
+  // In-flight probes ("running") count as pending, not as "未确认".
+  const pending = summarizeAvailability([
+    { status: 'running' }, { status: 'queued' }, { status: 'running' }, { status: 'ok' },
+  ]);
+  assert.equal(pending.queued, 3);
+  assert.equal(pending.ok, 1);
+  assert.equal(pending.unknown, 0);
 });
 
 test('AvailabilityCache honors TTL, persists entries and survives bad storage data', () => {

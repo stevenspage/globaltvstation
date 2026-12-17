@@ -12,10 +12,56 @@
  * app.js listens for "statechange" events and draws the placeholder UI.
  */
 import { getPreflightError } from './m3u.js';
+import { inspectSource, runWithin } from './availability.js';
 
 export const CONNECT_TIMEOUT_MS = 15000;
 const STALL_POLL_MS = 1000;
 export const STALL_TIMEOUT_MS = 20000;
+
+/** How many backup sources are probed at the same time (and how many we try at most). */
+export const FAILOVER_CONCURRENCY = 3;
+export const FAILOVER_MAX_ATTEMPTS = 9;
+
+/** "Unavailable" error codes that justify trying another source of the same channel. */
+const FALLBACK_ERROR_CODES = new Set([
+  'timeout',
+  'network',
+  'http',
+  'source-invalid',
+  'source-unavailable',
+  'media',
+  'play-failed',
+  'stall',
+  'ended',
+  'drm',
+  'engine-init',
+]);
+
+/** Failures that mean "this URL is dead" — safe to try another source of the same channel. */
+export function isFallbackEligibleError(error) {
+  return Boolean(error && FALLBACK_ERROR_CODES.has(error.code));
+}
+
+/**
+ * Lightweight availability probe used while choosing a backup source. A
+ * backup source is only "usable" when the browser can read it and it looks
+ * like a manifest/media; CSP-like or CORS blocks are not usable for playback.
+ */
+export async function inspectForFailover(source, pageProtocol) {
+  try {
+    return await inspectSource(source, {
+      pageProtocol,
+      timeoutMs: CONNECT_TIMEOUT_MS,
+    });
+  } catch {
+    return { status: 'unknown', code: 'probe-error' };
+  }
+}
+
+/** Test seam: lets tests replace the backup probe without a real network. */
+export const failoverTestHooks = {
+  inspect: inspectForFailover,
+};
 
 const VENDOR_URLS = {
   hls: new URL('../../vendor/hls.min.js', import.meta.url).href,
@@ -260,6 +306,9 @@ export class PlayerController extends EventTarget {
     this._connectTimer = null;
     this._stallTimer = null;
     this._lastProgressAt = 0;
+    this._failoverRun = null;
+    this._sourceLabel = '';
+    this._activeSourceId = '';
 
     this._onPlaying = this._onPlaying.bind(this);
     this._onWaiting = this._onWaiting.bind(this);
@@ -282,15 +331,19 @@ export class PlayerController extends EventTarget {
   select(channel, { autoplay = true } = {}) {
     if (!channel) return;
 
-    if (this.channel?.id === channel.id) {
+    const sourceId = channel.sourceId || channel.id;
+    if (this.channel?.id === channel.id && this._activeSourceId === sourceId) {
       if (!autoplay) return;
       if (this.state === 'error') this.retry();
       else if (this.state === 'ready') this.resume();
-      else if (this.state === 'idle') this._beginAttempt(channel);
+      else if (this.state === 'idle') this._beginAttempt(this.channel);
       return;
     }
 
+    this._stopFailover();
+    this._activeSourceId = sourceId;
     this.channel = channel;
+    this._sourceLabel = channel.sourceLabel || '';
 
     if (autoplay) {
       this._beginAttempt(channel);
@@ -306,6 +359,7 @@ export class PlayerController extends EventTarget {
 
   retry() {
     if (!this.channel) return;
+    this._stopFailover();
     this._beginAttempt(this.channel);
   }
 
@@ -329,16 +383,23 @@ export class PlayerController extends EventTarget {
   cancel() {
     if (this.state !== 'connecting') return;
 
+    this._stopFailover();
     this.attempt += 1;
     this._teardownEngine();
+    // If a backup source was already active, go back to the original channel
+    // selection so pressing play retries the primary source.
+    if (this.channel?.originalChannel) this.channel = this.channel.originalChannel;
+    this._sourceLabel = '';
     this._setState('ready', { reason: 'cancelled' });
   }
 
-  _beginAttempt(channel, { forceProtocol = '', includeProbeFallback = true } = {}) {
+  _beginAttempt(channel, { forceProtocol = '', includeProbeFallback = true, sourceLabel = '' } = {}) {
     const token = this.attempt + 1;
     this.attempt = token;
     this._teardownEngine();
     this.channel = channel;
+    if (sourceLabel) this._sourceLabel = sourceLabel;
+    if (!channel.originalChannel) channel.originalChannel = channel;
 
     const preflight = getPreflightError(channel, this.pageProtocol);
     if (preflight) {
@@ -347,7 +408,7 @@ export class PlayerController extends EventTarget {
       return;
     }
 
-    this._setState('connecting', { reason: forceProtocol ? 'fallback' : 'connecting' });
+    this._setState('connecting', { reason: forceProtocol ? 'fallback' : 'connecting', sourceLabel: this._sourceLabel });
     this._startConnectTimer(token);
 
     const allowTsFallback = includeProbeFallback && channel.probeTs && forceProtocol !== 'mpegts';
@@ -410,7 +471,13 @@ export class PlayerController extends EventTarget {
 
     if (token !== this.attempt) return;
 
-    if (hlsLib && typeof hlsLib.isSupported === 'function' && hlsLib.isSupported()) {
+    // If a library is present but doesn't expose isSupported(), try it anyway.
+    const supported = !hlsLib
+      ? false
+      : typeof hlsLib.isSupported === 'function'
+        ? hlsLib.isSupported()
+        : true;
+    if (hlsLib && supported) {
       this._setupHls(hlsLib, channel, token, { allowTsFallback });
       return;
     }
@@ -452,14 +519,25 @@ export class PlayerController extends EventTarget {
     let manifestParsed = false;
     let mediaRecoveries = 0;
 
-    hls.on(HlsLib.Events.MEDIA_ATTACHED, () => {
+    let sourceLoaded = false;
+    const loadSourceOnce = () => {
+      if (sourceLoaded) return;
+      sourceLoaded = true;
       if (token !== this.attempt) return;
       try {
         hls.loadSource(channel.url);
       } catch {
         this._failAttempt(token, makeSourceError(channel, this.pageProtocol));
       }
-    });
+    };
+
+    // hls.js emits MEDIA_ATTACHED from attachMedia(); some wrappers already
+    // have the media attached, so fall back to loading on manifestParsed or
+    // after a short tick. loadSourceOnce guarantees a single request.
+    hls.on(HlsLib.Events.MEDIA_ATTACHED, () => { loadSourceOnce(); });
+    // Fallback: if the library never fires MEDIA_ATTACHED, load on a later tick.
+    const loadTimer = setTimeout(loadSourceOnce, 30);
+    this.engine.clearPending = () => clearTimeout(loadTimer);
 
     hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
       manifestParsed = true;
@@ -815,7 +893,176 @@ export class PlayerController extends EventTarget {
     this.attempt += 1;
     this._exitFullscreen();
     this._teardownEngine();
+
+    // The primary/current source failed: when the channel has other sources,
+    // probe them 3 at a time and switch to the first that answers.
+    const channel = this.channel;
+    let allCandidates = [];
+    if (isFallbackEligibleError(error) && channel && Array.isArray(channel.fallbacks)) {
+      allCandidates = channel.fallbacks.filter((item) => item && item.url);
+    }
+
+    if (allCandidates.length > 0) {
+      const run = this._failoverRun || this._startFailoverRun();
+      const remaining = allCandidates.filter((item) => {
+        const key = item.channelId || item.url;
+        return !run.tried.has(key) && !(item.url === channel.url && item.tvgId === channel.tvgId);
+      });
+      if (remaining.length > 0 && run.tried.size < run.maxAttempts) {
+        this._setState('connecting', { reason: 'failover', sourceLabel: this._sourceLabel, error });
+        this._probeAndUseFallbacks(run, channel, remaining);
+        return;
+      }
+    }
+
+    // No usable fallback left: show the last error.
+    this._stopFailover();
     this._setState('error', { error });
+  }
+
+  /**
+   * Sources of `channel` that still belong to the same tvg-id and have not
+   * been tried in the current failover run.
+   */
+  _fallbackSourcesFor(channel, tried) {
+    if (!channel || typeof channel !== 'object') return [];
+    if (!Array.isArray(channel.fallbacks) || channel.fallbacks.length === 0) return [];
+
+    const triedSet = tried instanceof Set ? tried : new Set(tried || []);
+    return channel.fallbacks
+      .filter((item) => item && item.url)
+      .filter((item) => !triedSet.has(item.channelId || item.url))
+      .filter((item) => {
+        // Never re-try the exact URL that is already playing/being tried.
+        return !(item.url === channel.url && item.tvgId === channel.tvgId);
+      });
+  }
+
+  _startFailoverRun() {
+    if (this._failoverRun) return this._failoverRun;
+    this._failoverRun = {
+      runId: this.attempt + 1,
+      tried: new Map(),
+      controller: new AbortController(),
+      maxAttempts: FAILOVER_MAX_ATTEMPTS,
+    };
+    return this._failoverRun;
+  }
+
+  _stopFailover() {
+    const run = this._failoverRun;
+    this._failoverRun = null;
+    if (!run) return;
+    try {
+      run.controller.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async _probeAndUseFallbacks(run, channel, fallbacks) {
+    const pending = [];
+    for (const item of fallbacks) {
+      const key = item.channelId || item.url;
+      if (run.tried.has(key)) continue;
+      pending.push(item);
+    }
+    if (pending.length === 0) {
+      this._finishFailover(run, null);
+      return;
+    }
+
+    for (const item of pending) {
+      run.tried.set(item.channelId || item.url, 'pending');
+    }
+
+    // Each round probes up to 3 sources at once; the first usable one wins.
+    const batchController = new AbortController();
+    const runSignal = run.controller.signal;
+    const onRunAbort = () => batchController.abort();
+    runSignal.addEventListener('abort', onRunAbort, { once: true });
+
+    const result = await runWithin(pending, async (item) => {
+      if (batchController.signal.aborted || runSignal.aborted || this._failoverRun !== run) {
+        return { status: 'cancelled', item };
+      }
+      const key = item.channelId || item.url;
+      if (run.tried.get(key) !== 'pending') return { status: 'cancelled', item };
+
+      const probe = await failoverTestHooks.inspect(item, this.pageProtocol);
+      if (runSignal.aborted || this._failoverRun !== run) return { status: 'cancelled', item };
+
+      if (probe.status === 'ok') {
+        run.tried.set(key, 'ok');
+        batchController.abort(); // stop the other probes in this batch
+      } else {
+        run.tried.set(key, probe.status || 'failed');
+      }
+      return { status: probe.status, item, probe };
+    }, {
+      concurrency: FAILOVER_CONCURRENCY,
+      signal: batchController.signal,
+    }).catch(() => null);
+    runSignal.removeEventListener('abort', onRunAbort);
+
+    if (!this._failoverRun || this._failoverRun !== run || runSignal.aborted) return;
+    const winner = (result || []).find((entry) => entry && entry.status === 'ok');
+    if (winner) {
+      this._finishFailover(run, winner.item);
+      return;
+    }
+
+    // This batch was unusable: mark anything the cancellation left pending.
+    for (const item of pending) {
+      const key = item.channelId || item.url;
+      if (run.tried.get(key) === 'pending') run.tried.set(key, 'failed');
+    }
+
+    const remaining = (channel.fallbacks || []).filter((item) => {
+      const key = item.channelId || item.url;
+      return item && item.url && !run.tried.has(key) && !(item.url === channel.url && item.tvgId === channel.tvgId);
+    });
+    const triedCount = [...run.tried.values()].filter((value) => value === 'ok' || value === 'failed').length;
+    if (remaining.length > 0 && triedCount < run.maxAttempts) {
+      this._probeAndUseFallbacks(run, channel, remaining);
+      return;
+    }
+
+    this._finishFailover(run, null);
+  }
+
+  _finishFailover(run, winner) {
+    if (this._failoverRun === run) this._failoverRun = null;
+    if (winner) {
+      const original = this.channel?.originalChannel || this.channel;
+      // Backup entries are catalog channels: give them the full channel shape
+      // (id, name, region, protocol, probeTs, ...) so the player can use them.
+      const { channelId, ...rest } = winner;
+      const backup = {
+        ...original,
+        ...rest,
+        id: original?.id || 'backup',
+        name: winner.name || original?.name,
+        originalChannel: original,
+        sourceUrl: winner.url,
+        sourceTvgId: winner.tvgId || original?.tvgId,
+      };
+      this._sourceLabel = winner.title || '备用源';
+      this.channel = backup;
+      this._beginAttempt(backup, { sourceLabel: this._sourceLabel });
+      return;
+    }
+
+    // All sources exhausted: report the last error in a readable form.
+    this._setState('error', {
+      error: {
+        code: 'source-unavailable',
+        label: 'SIGNAL LOST',
+        message: '该频道的所有可用源都无法连接。',
+        hint: '可以稍后重试，或换一路频道。',
+        canRetry: true,
+      },
+    });
   }
 
   _teardownEngine() {
@@ -826,6 +1073,11 @@ export class PlayerController extends EventTarget {
     this.engine = null;
 
     if (engine) {
+      try {
+        engine.clearPending?.();
+      } catch {
+        /* ignore */
+      }
       try {
         engine.destroy();
       } catch (error) {

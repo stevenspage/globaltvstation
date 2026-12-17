@@ -292,12 +292,13 @@ export async function inspectSource(channel, { pageProtocol = 'http:', timeoutMs
 
 /** "ok · 34 · 12 · 2" style totals for a batch of inspectSource results. */
 export function summarizeAvailability(results) {
-  const summary = { total: 0, ok: 0, broken: 0, blocked: 0, invalid: 0, unknown: 0, cancelled: 0, error: 0 };
+  const summary = { total: 0, ok: 0, broken: 0, blocked: 0, invalid: 0, unknown: 0, queued: 0, cancelled: 0, error: 0 };
 
   for (const result of results ?? []) {
     const status = result?.status;
+    const key = status === 'running' ? 'queued' : status;
     summary.total += 1;
-    if (status && status in summary) summary[status] += 1;
+    if (key && key in summary) summary[key] += 1;
     else summary.unknown += 1;
   }
 

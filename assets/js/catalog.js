@@ -97,6 +97,31 @@ export function buildCatalog(channels, config) {
     }
   });
 
+  // Base-id matching: a featured entry may name only the channel part of an
+  // iptv-org id ("BBCNews.uk"), while playlist entries carry a signal suffix
+  // ("BBCNews.uk@UKHD"). Prefer the feed the dictionary suggests as main/main
+  // signal; otherwise take the first matching channel.
+  const MAIN_FEED_HINTS = { 'BBCNews.uk': 'UKHD', 'BBCEarth.uk': 'US', 'BBCDrama.uk': 'US' };
+  if (missingFeatured.length > 0) {
+    for (const featuredId of [...missingFeatured]) {
+      const target = featuredId.toLowerCase();
+      const candidates = prepared.filter((channel) => {
+        if (matchedIds.has(channel.id)) return false;
+        return String(channel.tvgId ?? '').trim().split('@')[0].toLowerCase() === target;
+      });
+      if (candidates.length === 0) continue;
+      const hint = MAIN_FEED_HINTS[target];
+      const pick = (hint && candidates.find((channel) => (
+        String(channel.tvgId ?? '').toUpperCase().endsWith(`@${hint.toUpperCase()}`)
+      ))) || candidates[0];
+      const rank = featuredIds.indexOf(featuredId);
+      pick.featuredRank = rank;
+      matchedIds.add(pick.id);
+      const index = missingFeatured.indexOf(featuredId);
+      if (index !== -1) missingFeatured.splice(index, 1);
+    }
+  }
+
   const sorted = [...prepared].sort((a, b) => {
     const featuredA = a.featuredRank ?? MAX_FEATURED_RANK;
     const featuredB = b.featuredRank ?? MAX_FEATURED_RANK;
@@ -104,6 +129,48 @@ export function buildCatalog(channels, config) {
     if (a.regionOrder !== b.regionOrder) return a.regionOrder - b.regionOrder;
     return a.sourceIndex - b.sourceIndex;
   });
+
+  // Group every card by the channel part of its tvg-id (before "@"): the other
+  // addresses of the same channel — including entries with a different or
+  // missing signal suffix — are its backup sources. Cards stay separate; each
+  // keeps its own primary URL and lists the remaining sources as fallbacks.
+  const byChannel = new Map();
+  for (const channel of sorted) {
+    const key = String(channel.tvgId ?? '').trim().split('@')[0].toLowerCase();
+    if (!key) continue;
+    if (!byChannel.has(key)) byChannel.set(key, []);
+    byChannel.get(key).push(channel);
+  }
+
+  for (const key of byChannel.keys()) {
+    const group = byChannel.get(key);
+    for (const channel of group) {
+      channel.fallbacks = group
+        .filter((other) => other !== channel)
+        .filter((other) => !(other.url === channel.url && other.tvgId === channel.tvgId))
+        .map((other) => ({
+          channelId: other.id,
+          url: other.url,
+          tvgId: other.tvgId,
+          region: other.region,
+          regionLabel: other.regionLabel,
+          name: other.name,
+          quality: other.quality,
+          flags: other.flags,
+          protocol: other.protocol,
+          scheme: other.scheme,
+          probeTs: other.probeTs,
+          requiresHeaders: other.requiresHeaders,
+          primaryGroup: other.primaryGroup,
+          groups: other.groups,
+          title: other.title,
+        }));
+    }
+  }
+
+  for (const channel of sorted) {
+    if (!channel.fallbacks) channel.fallbacks = [];
+  }
 
   for (const channel of sorted) {
     channel.searchText = buildSearchText(channel);

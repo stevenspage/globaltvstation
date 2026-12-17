@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0a0c0f">
-  <meta name="description" content="SIGNAL DESK · 世界信号台：把本地 M3U 里的国际主流电视频道放进一块浏览器监看屏，按地区、类型与关键词选台。">
+  <meta name="description" content="SIGNAL DESK · 世界信号台：把本地 M3U 里的精选电视频道放进一块浏览器监看屏，按地区、类型与关键词选台。">
   <title>SIGNAL DESK · 世界信号台 — 浏览器直连的国际电视直播</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/css/app.css">
@@ -70,10 +70,10 @@
       <section class="desk" id="desk" data-app-shell aria-labelledby="hero-title">
         <div class="desk__intro">
           <div class="desk__headline">
-            <p class="kicker"><span class="kicker__tick" aria-hidden="true"></span> WORLD FEED / 国际主流</p>
+            <p class="kicker"><span class="kicker__tick" aria-hidden="true"></span> WORLD FEED / 精选频道</p>
             <h1 id="hero-title">把世界，调到眼前。</h1>
           </div>
-          <p class="desk__lede">来自 <strong id="hero-regions">—</strong> 个地区列表的 <strong id="hero-count">—</strong> 个频道。浏览器直连播放；点选一路信号，监看屏才会接通。</p>
+          <p class="desk__lede">来自 <strong id="hero-regions">—</strong> 个地区的 <strong id="hero-count">—</strong> 个频道，浏览器直连播放。</p>
         </div>
 
         <div class="desk__grid">
@@ -124,7 +124,7 @@
             <header class="rundown__head">
               <div>
                 <p class="kicker">FEATURED FEEDS</p>
-                <h2 id="featured-title">国际主流</h2>
+                <h2 id="featured-title">精选频道</h2>
               </div>
               <p class="rundown__count"><strong id="featured-count">--</strong> <span>FEEDS</span></p>
             </header>
@@ -169,6 +169,7 @@
             </ol>
 
             <p class="rundown__missing" id="featured-missing" hidden></p>
+            <p class="rundown__summary" id="featured-summary" role="status" aria-live="polite" hidden></p>
             <p class="rundown__tip">点击任意一路，监看屏立即换台。</p>
           </aside>
         </div>
