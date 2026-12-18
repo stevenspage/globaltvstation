@@ -251,6 +251,13 @@ async function fetchSiteConfig() {
   return normalizeConfig(raw);
 }
 
+/**
+ * Regions intentionally hidden from the public page. Kept here (rather than
+ * edited in data/site.json or the playlists) so the source lists stay intact
+ * and only the web page's visible catalog omits them.
+ */
+const HIDDEN_REGION_CODES = new Set(['cn', 'hk', 'tw']);
+
 function normalizeConfig(raw) {
   if (!raw || typeof raw !== 'object') {
     throw new Error('data/site.json 的内容不是一个对象');
@@ -275,7 +282,11 @@ function normalizeConfig(raw) {
       en: String(item.en ?? '').trim(),
       file: item.file.trim(),
     };
-  });
+  }).filter((region) => !HIDDEN_REGION_CODES.has(region.code));
+
+  if (regions.length === 0) {
+    throw new Error('data/site.json 没有可显示的 region');
+  }
 
   const featured = Array.isArray(raw.featured)
     ? raw.featured.map((value) => String(value ?? '').trim()).filter(Boolean)

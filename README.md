@@ -2,7 +2,7 @@
 
 > 把世界，调到眼前。
 
-一个纯静态的国际电视直播目录与浏览器播放器：直接读取本目录 `iptv-org-feeds/selected_playlist_by_region/` 下的 11 个地区 M3U 列表，在浏览器里直连播放 HLS、DASH、MPEG-TS、FLV 与常见原生视频源。没有后端、没有数据库、没有打包步骤、没有运行时下载的 CDN 依赖。
+一个纯静态的国际电视直播目录与浏览器播放器：直接读取本目录 `iptv-org-feeds/selected_playlist_by_region/` 下的地区 M3U 列表（仓库里共 11 个，页面当前展示其中 8 个，隐藏中国大陆、中国香港、中国台湾），在浏览器里直连播放 HLS、DASH、MPEG-TS、FLV 与常见原生视频源。没有后端、没有数据库、没有打包步骤、没有运行时下载的 CDN 依赖。
 
 ![SIGNAL DESK 首页](docs/preview-home.png)
 
@@ -35,7 +35,7 @@ python -m http.server 8000
 ## 功能
 
 - **首页固定 22 路“精选频道”**（来自根目录 `3_精选频道.md`，按新闻、综合、体育、财经、剧集、纪录片、少儿、户外、汽车分组排序）：`BBCNews.uk` → `CBSNews247.us` → `CNA.sg` → `CNNInternational.us` → `LiveNOWfromFOX.us` → `NBCNewsNOW.us` → `ReutersTV.us` → `USATODAY.us` → `BBCOne.uk` → `ESPN.us` → `BloombergOriginals.us` → `BloombergTV.us` → `BBCDrama.uk` → `AnimalPlanet.us` → `BBCEarth.uk` → `CNAOriginals.sg` → `NationalGeographicMiddleEast.uk` → `NationalGeographicWildMiddleEast.uk` → `DisneyChannelEMEA.uk` → `PBSKids.us` → `RedBullTV.at` → `TopGear.uk`。先按完整 `tvg-id` 匹配；只写了频道编号的条目按基础编号匹配（如 `BBCNews.uk` → `BBCNews.uk`、`CNNInternational.us` → `CNNInternational.us@Europe`、`LiveNOWfromFOX.us` → `LiveNOWfromFOX.us@SD`）。名称、清晰度与 `[Geo-blocked]`、`[Not 24/7]` 标签来自 M3U。
-- **11 个地区、约 1,380 条直播源，目录按频道合并为约 480 张卡片**：全部来自现有 M3U，不改写源文件。目录按 `tvg-id` 的 `@` 前基础编号合并：例如 `ReutersTV.us` 与 5 条 `ReutersTV.us@SD`、BBC News 的 21 条不同信号在目录里各只显示一张卡片，卡片显示源数量（如 `6 个源`）。每条原始 M3U 条目仍保存在 `catalog.sources`，地址不丢失；`catalog.channels` 是合并后的卡片，`catalog.channelById` 查询卡片，`catalog.sourceById` / `cardBySourceId` 按原始源 ID 回溯（旧深链也能打开对应卡片）。
+- **页面显示 8 个地区、约 985 条直播源，目录按频道合并为约 274 张卡片**：全部来自现有 M3U，不改写源文件。页面在 `normalizeConfig` 的 `HIDDEN_REGION_CODES` 中隐藏 `cn`（中国大陆）、`hk`（中国香港）、`tw`（中国台湾）三个地区：不发起这些 M3U 的加载请求，不在地区筛选里显示，`?region=cn/hk/tw` 深链也会被忽略；源文件仍保留在仓库里。目录按 `tvg-id` 的 `@` 前基础编号合并：例如 `ReutersTV.us` 与 5 条 `ReutersTV.us@SD`、BBC News 的 21 条不同信号在目录里各只显示一张卡片，卡片显示源数量（如 `6 个源`）。每条原始 M3U 条目仍保存在 `catalog.sources`，地址不丢失；`catalog.channels` 是合并后的卡片，`catalog.channelById` 查询卡片，`catalog.sourceById` / `cardBySourceId` 按原始源 ID 回溯（旧深链也能打开对应卡片）。
 - **方便筛选**：地区 chips、频道类型下拉（按合并频道去重计数；一张卡保留其全部源的类型，按任一类型都能筛到）、全文搜索；地区 / 类型 / 搜索以 AND 组合，多个筛选条件仍以 AND 语义作用于同一张卡片。搜索覆盖卡片及其全部源的名字、原始标题、`tvg-id`、地区中英文、类型中英文、清晰度、标签与协议。
 - **两行首屏**：首屏左侧是监看屏，右侧是“精选频道”播出单；目录在下方。长目录每次渲染 48 张卡片，“显示更多”继续追加。
 - **只连接当前选中的一路**：同一时刻只有一个播放引擎；页面加载时不直接连播，等“精选频道”检测完成后自动选中第一个可用频道开始播放。
@@ -87,7 +87,7 @@ iptv-org-feeds/selected_playlist_by_region/*.m3u 现有 11 个播放列表，运
 ```
 
 - **地区归属以文件为准**，不根据 `tvg-id` 的国家码推断。例如 US 文件里的 `BBCDrama.uk@US` 归入美国，`BBCNews.uk@UKHD` 在英国列表中归入英国。
-- 当前地区顺序：`us, uk, sg, au, jp, kr, in, cn, hk, tw, mo`。
+- 当前地区顺序：`us, uk, sg, au, jp, kr, in, cn, hk, tw, mo`；页面端在 `assets/js/app.js` 的 `HIDDEN_REGION_CODES = Set(['cn', 'hk', 'tw'])` 中隐藏中国大陆、中国香港、中国台湾三地的频道（配置与 M3U 仍保留，只是不加载、不展示、筛选也不可选）。
 - 精选匹配先比较完整 `tvg-id`（不区分大小写）；没有完整匹配时按 `@` 前的频道部分匹配，同名 `tvg-id` 或同频道条目以配置地区顺序中首次出现者为准；未找到的 ID 会跳过，并在“精选频道”面板底部提示，不阻塞页面。
 - 新增地区：把一个 `<code>_selected.m3u` 放进 `iptv-org-feeds/selected_playlist_by_region/`，并在 `regions` 中加一项即可，刷新立即生效，无需构建或生成快照。
 - 修改频道：直接改 M3U，刷新即可。站点不缓存生成后的频道数据。
