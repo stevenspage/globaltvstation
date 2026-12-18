@@ -21,7 +21,8 @@ import {
   hasNonDefaultProtocol,
 } from './labels.js';
 import { parsePlaylist } from './m3u.js';
-import { PlayerController } from './player.js';
+import { FeedPicker } from './feeds.js?v=20261218-4';
+import { PlayerController } from './player.js?v=20261218-4';
 import {
   AvailabilityCache,
   inspectSource,
@@ -480,7 +481,28 @@ function setupApp(config, catalog, loadIssues) {
   updateCounts();
 
   state.player = new PlayerController(dom.video, { storage: getStorage(), pageProtocol: window.location.protocol });
-  state.player.addEventListener('statechange', onPlayerStateEvent);
+  state.feeds = new FeedPicker({
+    promote(next) {
+      const previous = state.player;
+      previous.removeEventListener('statechange', onPlayerStateEvent);
+      const { muted, volume } = previous.video;
+      next.history = previous.history;
+      next.preview = false;
+      previous.dispose();
+      next.video.removeAttribute('style');
+      next.video.removeAttribute('aria-hidden');
+      next.video.id = 'video';
+      next.video.setAttribute('aria-label', '直播视频');
+      dom.video.replaceWith(next.video);
+      dom.video = next.video;
+      state.player = next;
+      next.video.volume = volume;
+      next.video.muted = muted;
+      bindPlayer(next);
+      handlePlayerState({ state: next.state, channel: next.channel });
+    },
+  });
+  bindPlayer(state.player);
 
   const initial = decodeQueryState(window.location.search, {
     regionCodes: config.regions.map((region) => region.code),
@@ -2025,6 +2047,7 @@ function handleSearchClear() {
 }
 
 function handleGlobalKeydown(event) {
+  if (state.feeds?.dialog.open) return;
   if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
 
   const target = event.target;
@@ -2094,7 +2117,7 @@ function getSourceById(id) {
 function getActiveSourceId() {
   const current = state.playerDetail?.channel || state.player?.channel;
   if (!current) return '';
-  return current.sourceUrl ? current.sourceUrl : (current.id || '');
+  return current.sourceId || current.id || '';
 }
 
 /**
@@ -2188,6 +2211,13 @@ function revealPlayerIfNeeded() {
 /* -------------------------------------------------------------------------- */
 /* Player UI                                                                   */
 /* -------------------------------------------------------------------------- */
+
+function bindPlayer(player) {
+  player.addEventListener('statechange', onPlayerStateEvent);
+  player.addEventListener('precheck', () => {
+    if (state.player === player) state.feeds.onStable();
+  });
+}
 
 function onPlayerStateEvent(event) {
   handlePlayerState(event.detail);
@@ -2432,6 +2462,8 @@ function renderActions(detail) {
     return button;
   });
 
+  const picker = state.feeds.update(state.player, getChannelById(detail.channel?.id));
+  if (picker) buttons.unshift(picker);
   dom.nowActions.replaceChildren(...buttons);
 }
 
@@ -2456,7 +2488,7 @@ async function copySelectedSource(button) {
   const channel = getChannelById(state.selectedId);
   if (!channel) return;
 
-  const copied = await copyTextToClipboard(channel.url);
+  const copied = await copyTextToClipboard(state.player.channel?.url || channel.url);
   if (!copied) return;
 
   announce('已复制直播源地址。');

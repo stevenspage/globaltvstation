@@ -291,7 +291,7 @@ function classifyMpegtsFailure(lib, type, detail, info, channel, pageProtocol) {
 }
 
 export class PlayerController extends EventTarget {
-  constructor(videoElement, { storage = null, pageProtocol = globalThis.location?.protocol || 'http:' } = {}) {
+  constructor(videoElement, { preview = false, storage = null, pageProtocol = globalThis.location?.protocol || 'http:' } = {}) {
     super();
 
     if (!videoElement) throw new Error('PlayerController requires a video element');
@@ -299,6 +299,7 @@ export class PlayerController extends EventTarget {
     this.history = new AvailabilityCache({
       key: 'signal-desk:played', storage, ttlMs: 24 * 60 * 60 * 1000,
     });
+    this.preview = preview;
     this.video = videoElement;
     this.pageProtocol = pageProtocol;
     this.channel = null;
@@ -359,6 +360,17 @@ export class PlayerController extends EventTarget {
     this.attempt += 1;
     this._teardownEngine();
     this._setState('ready', { reason: 'preselected' });
+  }
+
+  dispose() {
+    this._stopFailover();
+    this.attempt++;
+    this._teardownEngine();
+    this.video.removeEventListener('playing', this._onPlaying);
+    this.video.removeEventListener('waiting', this._onWaiting);
+    this.video.removeEventListener('timeupdate', this._onProgress);
+    this.video.removeEventListener('ended', this._onEnded);
+    this.video.removeEventListener('error', this._onVideoError);
   }
 
   retry() {
@@ -865,7 +877,11 @@ export class PlayerController extends EventTarget {
     if (!(delta > 0)) return;
     this._lastProgressAt = performance.now();
     if (this._playedSeconds >= 5 || this.video.seeking || delta > 2) return;
+    const before = this._playedSeconds;
     this._playedSeconds += delta;
+    if (!this.preview && before < 2 && this._playedSeconds >= 2) {
+      this.dispatchEvent(new Event('precheck'));
+    }
     if (this._playedSeconds >= 5) {
       this.history.set(this.channel.id, this._activeSourceId);
       this._stopFailover();
@@ -922,7 +938,7 @@ export class PlayerController extends EventTarget {
       };
       run.tried.add(channel.url);
       const original = channel.originalChannel || channel;
-      const candidates = original.sources || original.fallbacks || [];
+      const candidates = this.preview ? [] : (original.sources || original.fallbacks || []);
       const seen = new Set(run.tried);
       const pending = [];
       for (const item of candidates) {

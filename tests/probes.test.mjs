@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { feedList, feedOrder, startPipeline } from '../assets/js/feeds.js';
 import assert from 'node:assert/strict';
 import { inspectSource } from '../assets/js/availability.js';
 import { PlayerController, failoverTestHooks } from '../assets/js/player.js';
@@ -105,4 +106,64 @@ test('15 probe cap and no replay loops on decode failures', async t => {
   }
   assert.equal(p.state, 'error');
   assert.ok(seen.size > 1);
+});
+
+test('feed numbering is stable across duplicate addresses and host prioritization', () => {
+  const sources = ['a/1','a/1','a/2','b/3','b/4','c/5'].map(path => ({ url: 'https://' + path }));
+  const feeds = feedList({ sources });
+  assert.deepEqual(feeds.map(f => f.index), [1, 2, 3, 4, 5]);
+  const history = new Map([['https://b/3', 'failed'], ['https://c/5', 'verified']]);
+  feeds[3].source.id = 'last';
+  assert.deepEqual(feedOrder(feeds.slice(1), feeds[0], history, 'last').map(f => f.index), [4, 5, 2, 3]);
+  assert.equal(feedList({ sources: sources.slice(0, 2) }).length, 1);
+});
+
+test('a preview never silently switches to another source', async t => {
+  let count = 0;
+  const p = player(t, async () => { count++; return { status: 'ok' }; });
+  p.preview = true;
+  p._failAttempt(p.attempt, { code: 'media' });
+  await tick();
+  assert.equal(count, 0);
+  assert.equal(p.state, 'error');
+  p.dispose();
+  assert.equal(p.engine, null);
+});
+
+test('fast feeds reach preview before a slow check and panel expansion adds a second decoder', async () => {
+  const controller = new AbortController();
+  let expanded = false;
+  const started = [], records = [], releases = [];
+  const wake = startPipeline([1, 2, 3, 4, 5], {
+    signal: controller.signal, expanded: () => expanded, enough: () => false,
+    check: async id => id === 1 ? new Promise(() => {}) : true,
+    preview: id => new Promise(resolve => { started.push(id); releases.push(resolve); }),
+    record: id => records.push(id), done: () => assert.fail('slow check still pending'),
+  });
+  await tick();
+  assert.deepEqual(started, [2]);
+  expanded = true;
+  wake();
+  assert.deepEqual(started, [2, 3]);
+  releases[0](true);
+  await tick();
+  assert.deepEqual(started, [2, 3, 4]);
+  controller.abort();
+  releases[1](false);
+  releases[2](true);
+  await tick();
+  assert.deepEqual(records, [2]);
+});
+
+test('two seconds starts precheck once, five seconds stores playback history', t => {
+  const p = player(t, async () => ({ status: 'broken' }));
+  let starts = 0;
+  p.addEventListener('precheck', () => starts++);
+  p._onPlaying();
+  for (let i = 1; i <= 6; i++) {
+    p.video.currentTime = i;
+    p._onProgress();
+    assert.equal(starts, i >= 2 ? 1 : 0);
+    assert.equal(p.history.get(source.id), i >= 5 ? source.id : null);
+  }
 });
