@@ -1,7 +1,8 @@
 """按 iptv-org-feeds 里的频道清单，生成地区 m3u。
 
 每个频道编号会展开成 iptv-org 的全部信号和直播地址，并附上 free-tv 总表里对得上的地址。
-free-tv 先查 `free-tv id映射到iptv-org.md`；编号本身相同的也会收进来。没有地址的信号不写入。
+只有 BBC Earth（`BBCEarth.uk`）固定只取 `US` 这一路。其他频道仍展开全部信号。
+free-tv 先查 `free-tv id映射到iptv-org.md`；编号本身相同的也会收进来。没有地址的信号不写入。iptv-org 条目带上 `tvg-logo`，优先用该信号正在使用的台标。`group-title` 用频道类别，多类用分号连接；信号名写在 `tvg-feed`。
 
 用法:
     python channel_streams/build_region_m3u.py
@@ -27,6 +28,7 @@ FREE_TV_CACHE = api.CACHE / "free-tv-playlist.m3u8"
 ID_RE = re.compile(r"`([^`]+)`\s*$")
 BACKTICK_RE = re.compile(r"`([^`]+)`")
 TVG_RE = re.compile(r'tvg-id="([^"]*)"')
+FEED_ONLY = {"bbcearth.uk": "US"}
 
 REGIONS = {
     "us": "us_playlist.selected（美国）.md",
@@ -113,26 +115,38 @@ def mapping_index(path):
     return index
 
 
-def playlist_lines(channel_ids_list, feeds_by, streams_by, free_index, free_by_id):
+def attr(value):
+    return (value or "").replace('"', "'")
+
+
+def playlist_lines(channel_ids_list, feeds_by, streams_by, logos_by, categories_by, free_index, free_by_id):
     lines = ["#EXTM3U"]
     written = 0
     free_written = 0
     empty = []
     for channel_id in channel_ids_list:
+        feed_id = FEED_ONLY.get(channel_id.casefold())
         channel_feeds = list(feeds_by.get(channel_id, []))
+        if feed_id:
+            channel_feeds = [
+                item for item in channel_feeds if (item.get("id") or "").casefold() == feed_id.casefold()
+            ]
         channel_feeds.sort(key=lambda item: (not item.get("is_main"), item.get("id") or ""))
         by_feed = {}
         for stream in streams_by.get(channel_id, []):
             by_feed.setdefault(stream.get("feed"), []).append(stream)
         known = {item.get("id") for item in channel_feeds}
-        for feed_id in sorted((feed for feed in by_feed if feed not in known), key=lambda item: item or ""):
-            channel_feeds.append({"id": feed_id, "name": None, "is_main": False})
+        for extra_feed in sorted((feed for feed in by_feed if feed not in known), key=lambda item: item or ""):
+            if feed_id and (extra_feed or "").casefold() != feed_id.casefold():
+                continue
+            channel_feeds.append({"id": extra_feed, "name": None, "is_main": False})
         count = 0
         seen_urls = set()
+        group = ";".join(categories_by.get(channel_id) or []) or "Undefined"
         for feed in channel_feeds:
-            group = feed.get("name") or feed.get("id") or ""
+            feed_name = feed.get("name") or feed.get("id") or ""
             for stream in by_feed.get(feed.get("id"), []):
-                title = stream.get("title") or group or channel_id
+                title = stream.get("title") or feed_name or channel_id
                 quality = stream.get("quality")
                 if quality and quality not in title:
                     title = f"{title} ({quality})"
@@ -140,7 +154,12 @@ def playlist_lines(channel_ids_list, feeds_by, streams_by, free_index, free_by_i
                 if labels:
                     title += " [" + ";".join(labels) + "]"
                 tvg = f"{channel_id}@{feed.get('id')}" if feed.get("id") else channel_id
-                lines.append(f'#EXTINF:-1 tvg-id="{tvg}" group-title="{group}",{title}')
+                logo = api.pick_logo(logos_by.get(channel_id, []), feed.get("id"))
+                logo_attr = f' tvg-logo="{attr(logo)}"' if logo else ""
+                feed_attr = f' tvg-feed="{attr(feed_name)}"' if feed_name else ""
+                lines.append(
+                    f'#EXTINF:-1 tvg-id="{tvg}"{logo_attr}{feed_attr} group-title="{attr(group)}",{title}'
+                )
                 lines.append(stream.get("url") or "")
                 written += 1
                 count += 1
@@ -167,13 +186,17 @@ def playlist_lines(channel_ids_list, feeds_by, streams_by, free_index, free_by_i
 def build(codes, refresh):
     feeds_by = index_by_channel(api.load_json("feeds.json", refresh))
     streams_by = index_by_channel(api.load_json("streams.json", refresh))
+    logos_by = index_by_channel(api.load_json("logos.json", refresh))
+    categories_by = api.category_index(refresh)
     free_by_id = free_tv_entries(load_free_tv(refresh))
     free_index = mapping_index(MAP_PATH)
     OUT.mkdir(exist_ok=True)
     for code in codes:
         src = DOCS / REGIONS[code]
         ids = channel_ids(src)
-        lines, written, free_written, empty = playlist_lines(ids, feeds_by, streams_by, free_index, free_by_id)
+        lines, written, free_written, empty = playlist_lines(
+            ids, feeds_by, streams_by, logos_by, categories_by, free_index, free_by_id
+        )
         dest = OUT / f"{code}_selected.m3u"
         dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"{dest.name}: channels {len(ids)}, streams {written}, free-tv {free_written}, no-url {len(empty)}")

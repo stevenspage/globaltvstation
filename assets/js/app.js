@@ -220,9 +220,10 @@ async function boot() {
 
   try {
     const config = await fetchSiteConfig();
+    const featured = await fetchFeaturedIds();
     const loaded = await loadPlaylistFiles(config);
-    const catalog = buildCatalog(loaded.channels, config);
-    setupApp(config, catalog, loaded.loadIssues);
+    const catalog = buildCatalog(loaded.channels, { ...config, featured });
+    setupApp({ ...config, featured }, catalog, loaded.loadIssues);
   } catch (error) {
     console.error('[SIGNAL DESK] Startup failed:', error);
     showBootError(error);
@@ -249,6 +250,57 @@ async function fetchSiteConfig() {
   }
 
   return normalizeConfig(raw);
+}
+
+/** Featured channel IDs live next to the regional playlists, as a JSON array. */
+const FEATURED_FILE = 'iptv-org-feeds/selected_playlist_by_region/1_featured.json';
+
+/**
+ * Load the featured shortlist. The file is a plain JSON array of channel
+ * (base) IDs; its order is the card order on the page. Read fresh on every
+ * page load (no-cache), like the M3U files, so editing it only needs a
+ * reload. A missing/invalid file is a startup error: the list is the site's
+ * primary configuration, not an optional extra.
+ */
+async function fetchFeaturedIds() {
+  const url = new URL(FEATURED_FILE, document.baseURI);
+  let response;
+
+  try {
+    response = await fetch(url, { cache: 'no-cache' });
+  } catch (error) {
+    throw new Error(`无法请求 ${FEATURED_FILE}（${error?.message || '网络错误'}）`);
+  }
+
+  if (!response.ok) throw new Error(`${FEATURED_FILE} 返回 HTTP ${response.status}`);
+
+  let raw;
+  try {
+    raw = await response.json();
+  } catch {
+    throw new Error(`${FEATURED_FILE} 不是有效的 JSON`);
+  }
+
+  if (!Array.isArray(raw)) {
+    throw new Error(`${FEATURED_FILE} 必须是一个频道 ID 数组`);
+  }
+
+  return normalizeFeaturedIds(raw);
+}
+
+/** Trim, drop empties and de-duplicate while keeping the configured order. */
+function normalizeFeaturedIds(values) {
+  const seen = new Set();
+  const ids = [];
+  for (const value of values) {
+    const id = String(value ?? '').trim();
+    if (!id) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ids.push(id);
+  }
+  return ids;
 }
 
 /**
@@ -288,10 +340,6 @@ function normalizeConfig(raw) {
     throw new Error('data/site.json 没有可显示的 region');
   }
 
-  const featured = Array.isArray(raw.featured)
-    ? raw.featured.map((value) => String(value ?? '').trim()).filter(Boolean)
-    : [];
-
   const brandRaw = raw.brand && typeof raw.brand === 'object' ? raw.brand : {};
   const brand = {
     name: String(brandRaw.name ?? '').trim() || DEFAULT_BRAND.name,
@@ -299,7 +347,7 @@ function normalizeConfig(raw) {
     tagline: String(brandRaw.tagline ?? '').trim() || DEFAULT_BRAND.tagline,
   };
 
-  return { brand, regions, featured };
+  return { brand, regions };
 }
 
 async function loadPlaylistFiles(config) {
@@ -363,6 +411,7 @@ function showBootError(error) {
   const steps = [
     '确认地址栏中的页面不是通过 file:// 直接打开的。',
     '检查 data/site.json 是否存在、可访问，并且是有效的 JSON。',
+    '检查 iptv-org-feeds/selected_playlist_by_region/1_featured.json 是否存在、可访问，并且是有效的 JSON 数组。',
     '检查 data/site.json 中列出的 regions 文件与 iptv-org-feeds/selected_playlist_by_region 目录。',
     '点击下方按钮重新加载。',
   ];
@@ -653,7 +702,7 @@ function renderRail() {
   const missing = state.catalog.missingFeatured.length;
   dom.featuredMissing.hidden = missing === 0;
   if (missing > 0) {
-    dom.featuredMissing.textContent = `${formatNumber(missing)} 个精选频道未在当前列表中找到，请检查 data/site.json 或对应 M3U。`;
+    dom.featuredMissing.textContent = `${formatNumber(missing)} 个精选频道未在当前列表中找到，请检查 iptv-org-feeds/selected_playlist_by_region/1_featured.json 或对应 M3U。`;
   }
 }
 

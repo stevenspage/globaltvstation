@@ -62,7 +62,8 @@ python -m http.server 8000
 ## 数据与配置
 
 ```
-data/site.json                    站点品牌、地区映射、精选频道 ID（唯一的新增元数据）
+data/site.json                    站点品牌、地区映射（featured 已剥离）
+iptv-org-feeds/selected_playlist_by_region/1_featured.json  精选频道 ID 数组（按数组顺序展示）
 iptv-org-feeds/selected_playlist_by_region/*.m3u 现有 11 个播放列表，运行时读取，不改写
 ```
 
@@ -77,14 +78,19 @@ iptv-org-feeds/selected_playlist_by_region/*.m3u 现有 11 个播放列表，运
   },
   "regions": [
     { "code": "us", "label": "美国", "en": "United States", "file": "iptv-org-feeds/selected_playlist_by_region/us_selected.m3u" }
-  ],
-  "featured": [
-    "BBCNews.uk@UKHD",
-    "CNN.us@SD",
-    "…"
   ]
 }
 ```
+
+`iptv-org-feeds/selected_playlist_by_region/1_featured.json` 是一个纯频道 ID 数组（按页面展示顺序），例如：
+
+```json
+["BBCNews.uk", "CBSNews247.us", "…"]
+```
+
+- 页面每次打开/刷新都会 `no-cache` 请求这个 JSON 来构建“精选频道”列表（与 M3U 一样，改完刷新即生效，无需构建）。
+- `data/site.json` 不再包含 `featured` 字段；精选文件缺失或不是 JSON 数组时启动会报错并提示路径。
+- 原来的 `3_精选频道.md` 仅作为可读清单/参考，页面不读取它。
 
 - **地区归属以文件为准**，不根据 `tvg-id` 的国家码推断。例如 US 文件里的 `BBCDrama.uk@US` 归入美国，`BBCNews.uk@UKHD` 在英国列表中归入英国。
 - 当前地区顺序：`us, uk, sg, au, jp, kr, in, cn, hk, tw, mo`；页面端在 `assets/js/app.js` 的 `HIDDEN_REGION_CODES = Set(['cn', 'hk', 'tw'])` 中隐藏中国大陆、中国香港、中国台湾三地的频道（配置与 M3U 仍保留，只是不加载、不展示、筛选也不可选）。
@@ -164,14 +170,15 @@ assets/js/catalog.js           纯函数：精选匹配、排序、筛选、分�
 assets/js/labels.js            分类 / 标记 / 协议的中文显示词典
 assets/js/availability.js      纯函数：手动批量检测单源判定、限并发任务、结果缓存与汇总（仅“检测当前可见频道”使用）
 assets/js/player.js            播放器状态机、hls.js / dash.js / mpegts.js / 原生适配
-data/site.json                 品牌、11 个地区与 22 个精选 ID
+data/site.json                 品牌与 11 个地区配置
+iptv-org-feeds/selected_playlist_by_region/1_featured.json  22 个精选频道 ID
 vendor/                        hls.min.js、dash.all.min.js、mpegts.min.js 与许可证文本
 assets/fonts/                  Barlow Condensed、IBM Plex Mono WOFF2 与 OFL 许可证
 tests/                         Node 单元测试与真实数据校验
 docs/                          README 预览截图
 ```
 
-排序规则固定为：精选按 `featured` 配置顺序 → 地区按 `regions` 配置顺序 → 文件内原始顺序；筛选不会改变这个顺序。
+排序规则固定为：精选按 `1_featured.json` 数组顺序 → 地区按 `regions` 配置顺序 → 文件内原始顺序；筛选不会改变这个顺序。
 
 ## 测试
 

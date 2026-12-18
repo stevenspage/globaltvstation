@@ -11,6 +11,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PLAYLIST_DIR = path.join(ROOT, 'iptv-org-feeds', 'selected_playlist_by_region');
 
 const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'site.json'), 'utf8'));
+const featuredFile = path.join(PLAYLIST_DIR, '1_featured.json');
+
+function loadFeatured() {
+  const raw = JSON.parse(fs.readFileSync(featuredFile, 'utf8'));
+  return { raw, ids: raw.map((value) => String(value ?? '').trim()).filter(Boolean) };
+}
 
 function loadCatalog() {
   const channels = [];
@@ -23,8 +29,19 @@ function loadCatalog() {
     for (const warning of parsed.warnings) warnings.push(`${region.file}: ${warning}`);
   }
 
-  return { catalog: buildCatalog(channels, config), warnings };
+  const featured = loadFeatured().ids;
+  return { catalog: buildCatalog(channels, { ...config, featured }), warnings };
 }
+
+test('featured IDs live in their own JSON file, not in site.json', () => {
+  assert.equal(Object.hasOwn(config, 'featured'), false, 'site.json must no longer contain featured');
+  assert.deepEqual(Object.keys(config).sort(), ['brand', 'regions']);
+  const { raw, ids } = loadFeatured();
+  assert.ok(Array.isArray(raw), '1_featured.json must be a JSON array');
+  assert.equal(raw.length, 22);
+  assert.equal(new Set(ids.map((id) => id.toLowerCase())).size, ids.length, 'featured IDs must be unique');
+  assert.ok(ids.every((id) => typeof id === 'string' && id.length > 0));
+});
 
 test('site config covers every regional playlist and nothing else', () => {
   assert.equal(config.regions.length, 11);
@@ -51,7 +68,7 @@ test('all configured playlists exist and every channel address uses a supported 
   assert.equal(new Set(catalog.channels.map((channel) => channel.id)).size, catalog.channels.length);
 });
 
-test('the selected channels from 3_精选频道.md are featured in order', () => {
+test('the selected channels from 1_featured.json are featured in order', () => {
   const expectedIds = [
     'BBCNews.uk',
     'CBSNews247.us',
@@ -77,7 +94,8 @@ test('the selected channels from 3_精选频道.md are featured in order', () =>
     'TopGear.uk',
   ];
 
-  assert.deepEqual(config.featured, expectedIds);
+  const { ids } = loadFeatured();
+  assert.deepEqual(ids, expectedIds);
 
   const { catalog } = loadCatalog();
   assert.deepEqual(catalog.missingFeatured, []);

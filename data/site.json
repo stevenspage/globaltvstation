@@ -71,29 +71,5 @@
       "en": "Macao SAR",
       "file": "iptv-org-feeds/selected_playlist_by_region/mo_selected.m3u"
     }
-  ],
-  "featured": [
-    "BBCNews.uk",
-    "CBSNews247.us",
-    "CNA.sg",
-    "CNNInternational.us",
-    "LiveNOWfromFOX.us",
-    "NBCNewsNOW.us",
-    "ReutersTV.us",
-    "USATODAY.us",
-    "BBCOne.uk",
-    "ESPN.us",
-    "BloombergOriginals.us",
-    "BloombergTV.us",
-    "BBCDrama.uk",
-    "AnimalPlanet.us",
-    "BBCEarth.uk",
-    "CNAOriginals.sg",
-    "NationalGeographicMiddleEast.uk",
-    "NationalGeographicWildMiddleEast.uk",
-    "DisneyChannelEMEA.uk",
-    "PBSKids.us",
-    "RedBullTV.at",
-    "TopGear.uk"
   ]
 }
