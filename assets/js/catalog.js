@@ -77,7 +77,8 @@ function fallbacksFrom(channel, group) {
 /**
  * Prepare channels for display:
  * - attach region labels from config,
- * - rank configured featured IDs (exact first, then base-id fallback),
+ * - match configured featured IDs and group sources by the base tvg-id only
+ *   (the part before "@"; no exact/suffix or preferred-feed matching),
  * - sort raw entries featured first, then by region order and playlist order,
  * - retain all raw sources in sources and expose one merged card per base-id,
  * - build facets and lookups for both raw entries and merged cards.
@@ -98,6 +99,10 @@ export function buildCatalog(channels, config) {
     };
   });
 
+  // A featured entry may be a plain base id ("BBCNews.uk") or carry a suffix
+  // that differs from the playlist ("BBC.uk@SD" vs "BBC.uk@HD"); both resolve
+  // through the same base. The first raw row in configured region / playlist
+  // order is picked; no exact-id or signal hints. Each base is featured once.
   const rawFeatured = Array.isArray(config?.featured) ? config.featured : [];
   const featuredIds = [];
   const seenFeatured = new Set();
@@ -108,48 +113,26 @@ export function buildCatalog(channels, config) {
     featuredIds.push(id);
   }
 
-  const matchedIds = new Set();
+  const featuredBases = new Set();
   const missingFeatured = [];
 
   featuredIds.forEach((featuredId, rank) => {
-    const target = featuredId.toLowerCase();
-    const match = prepared.find((channel) => (
-      !matchedIds.has(channel.id)
-      && String(channel.tvgId ?? '').trim().toLowerCase() === target
-    ));
-
-    if (match) {
-      match.featuredRank = rank;
-      matchedIds.add(match.id);
-    } else {
+    const base = getChannelBase(featuredId);
+    if (!base) {
       missingFeatured.push(featuredId);
+      return;
     }
+    if (featuredBases.has(base)) return;
+    featuredBases.add(base);
+    const match = prepared.find((channel) => (
+      getChannelBase(channel.tvgId) === base
+    ));
+    if (!match) {
+      missingFeatured.push(featuredId);
+      return;
+    }
+    match.featuredRank = rank;
   });
-
-  // Base-id matching: a featured entry may name only the channel part of an
-  // iptv-org id ("BBCNews.uk"), while playlist entries carry a signal suffix
-  // ("BBCNews.uk@UKHD"). Prefer the feed the dictionary suggests as main/main
-  // signal; otherwise take the first matching channel.
-  const MAIN_FEED_HINTS = { 'BBCNews.uk': 'UKHD', 'BBCEarth.uk': 'US', 'BBCDrama.uk': 'US' };
-  if (missingFeatured.length > 0) {
-    for (const featuredId of [...missingFeatured]) {
-      const target = featuredId.toLowerCase();
-      const candidates = prepared.filter((channel) => {
-        if (matchedIds.has(channel.id)) return false;
-        return String(channel.tvgId ?? '').trim().split('@')[0].toLowerCase() === target;
-      });
-      if (candidates.length === 0) continue;
-      const hint = MAIN_FEED_HINTS[target];
-      const pick = (hint && candidates.find((channel) => (
-        String(channel.tvgId ?? '').toUpperCase().endsWith(`@${hint.toUpperCase()}`)
-      ))) || candidates[0];
-      const rank = featuredIds.indexOf(featuredId);
-      pick.featuredRank = rank;
-      matchedIds.add(pick.id);
-      const index = missingFeatured.indexOf(featuredId);
-      if (index !== -1) missingFeatured.splice(index, 1);
-    }
-  }
 
   const sorted = [...prepared].sort((a, b) => {
     const featuredA = a.featuredRank ?? MAX_FEATURED_RANK;
@@ -159,34 +142,24 @@ export function buildCatalog(channels, config) {
     return a.sourceIndex - b.sourceIndex;
   });
 
-  // Raw playlist entries stay addressable by their stable IDs. Group by the
-  // channel part before "@": missing-signal entries, signal variants and plain
-  // reorderings belong together. Share address strings only; never overwrite
-  // a source's metadata or labels while building the merge.
-  const groups = new Map();
+  // Regroup after sorting so each channel's source order keeps its featured
+  // row first, then region / playlist order. Share address strings only;
+  // never overwrite a source's metadata or labels while building the merge.
+  const sortedGroups = new Map();
   for (const channel of sorted) {
     const base = getChannelBase(channel.tvgId);
     const key = base || `__untagged__:${channel.id}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(channel);
+    if (!sortedGroups.has(key)) sortedGroups.set(key, []);
+    sortedGroups.get(key).push(channel);
   }
 
   const mergedChannels = [];
   const channelBySourceId = new Map();
   const cardBySourceId = new Map();
-  for (const [key, group] of groups) {
-    // Featured selection on a raw row goes first; otherwise the natural feed
-    // for that channel: base id without a signal, else canonical main feed.
-    // Then keep the playlist/region order already present in the group.
-    const hint = MAIN_FEED_HINTS[key];
-    const preferred = (
-      group.find((item) => item.featuredRank !== null)
-      || group.find((item) => String(item.tvgId ?? '').trim().toLowerCase() === key)
-      || (hint && group.find((item) => (
-        String(item.tvgId ?? '').trim().toUpperCase().endsWith(`@${hint.toUpperCase()}`)
-      )))
-      || group[0]
-    );
+  for (const [key, group] of sortedGroups) {
+    // Featured raw row (already placed first by sorted) goes first; otherwise
+    // keep the playlist/region order within the base group as-is.
+    const preferred = group[0];
     const sources = [
       preferred,
       ...group.filter((item) => item !== preferred),
