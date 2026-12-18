@@ -9,67 +9,67 @@
       "code": "us",
       "label": "美国",
       "en": "United States",
-      "file": "iptv-org-feeds/selected_playlist_by_region/us_selected.m3u"
+      "file": "playlists/us_selected.m3u"
     },
     {
       "code": "uk",
       "label": "英国",
       "en": "United Kingdom",
-      "file": "iptv-org-feeds/selected_playlist_by_region/uk_selected.m3u"
+      "file": "playlists/uk_selected.m3u"
     },
     {
       "code": "sg",
       "label": "新加坡",
       "en": "Singapore",
-      "file": "iptv-org-feeds/selected_playlist_by_region/sg_selected.m3u"
+      "file": "playlists/sg_selected.m3u"
     },
     {
       "code": "au",
       "label": "澳大利亚",
       "en": "Australia",
-      "file": "iptv-org-feeds/selected_playlist_by_region/au_selected.m3u"
+      "file": "playlists/au_selected.m3u"
     },
     {
       "code": "jp",
       "label": "日本",
       "en": "Japan",
-      "file": "iptv-org-feeds/selected_playlist_by_region/jp_selected.m3u"
+      "file": "playlists/jp_selected.m3u"
     },
     {
       "code": "kr",
       "label": "韩国",
       "en": "South Korea",
-      "file": "iptv-org-feeds/selected_playlist_by_region/kr_selected.m3u"
+      "file": "playlists/kr_selected.m3u"
     },
     {
       "code": "in",
       "label": "印度",
       "en": "India",
-      "file": "iptv-org-feeds/selected_playlist_by_region/in_selected.m3u"
+      "file": "playlists/in_selected.m3u"
     },
     {
       "code": "cn",
       "label": "中国大陆",
       "en": "Mainland China",
-      "file": "iptv-org-feeds/selected_playlist_by_region/cn_selected.m3u"
+      "file": "playlists/cn_selected.m3u"
     },
     {
       "code": "hk",
       "label": "中国香港",
       "en": "Hong Kong SAR",
-      "file": "iptv-org-feeds/selected_playlist_by_region/hk_selected.m3u"
+      "file": "playlists/hk_selected.m3u"
     },
     {
       "code": "tw",
       "label": "中国台湾",
       "en": "Taiwan",
-      "file": "iptv-org-feeds/selected_playlist_by_region/tw_selected.m3u"
+      "file": "playlists/tw_selected.m3u"
     },
     {
       "code": "mo",
       "label": "中国澳门",
       "en": "Macao SAR",
-      "file": "iptv-org-feeds/selected_playlist_by_region/mo_selected.m3u"
+      "file": "playlists/mo_selected.m3u"
     }
   ]
 }

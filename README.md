@@ -2,7 +2,7 @@
 
 > 把世界，调到眼前。
 
-一个纯静态的国际电视直播目录与浏览器播放器：直接读取本目录 `iptv-org-feeds/selected_playlist_by_region/` 下的地区 M3U 列表（仓库里共 11 个，页面当前展示其中 8 个，隐藏中国大陆、中国香港、中国台湾），在浏览器里直连播放 HLS、DASH、MPEG-TS、FLV 与常见原生视频源。没有后端、没有数据库、没有打包步骤、没有运行时下载的 CDN 依赖。
+一个纯静态的国际电视直播目录与浏览器播放器：直接读取本目录 `playlists/` 下的地区 M3U 列表（仓库里共 11 个，页面当前展示其中 8 个，隐藏中国大陆、中国香港、中国台湾），在浏览器里直连播放 HLS、DASH、MPEG-TS、FLV 与常见原生视频源。没有后端、没有数据库、没有打包步骤、没有运行时下载的 CDN 依赖。
 
 ![SIGNAL DESK 首页](docs/preview-home.png)
 
@@ -63,8 +63,8 @@ python -m http.server 8000
 
 ```
 data/site.json                    站点品牌、地区映射（featured 已剥离）
-iptv-org-feeds/selected_playlist_by_region/1_featured.json  精选频道 ID 数组（按数组顺序展示）
-iptv-org-feeds/selected_playlist_by_region/*.m3u 现有 11 个播放列表，运行时读取，不改写
+playlists/1_featured.json  精选频道 ID 数组（按数组顺序展示）
+playlists/*.m3u 现有 11 个播放列表，运行时读取，不改写
 ```
 
 `data/site.json` 的结构：
@@ -77,12 +77,12 @@ iptv-org-feeds/selected_playlist_by_region/*.m3u 现有 11 个播放列表，运
     "tagline": "把世界，调到眼前。"
   },
   "regions": [
-    { "code": "us", "label": "美国", "en": "United States", "file": "iptv-org-feeds/selected_playlist_by_region/us_selected.m3u" }
+    { "code": "us", "label": "美国", "en": "United States", "file": "playlists/us_selected.m3u" }
   ]
 }
 ```
 
-`iptv-org-feeds/selected_playlist_by_region/1_featured.json` 是一个纯频道 ID 数组（按页面展示顺序），例如：
+`playlists/1_featured.json` 是一个纯频道 ID 数组（按页面展示顺序），例如：
 
 ```json
 ["BBCNews.uk", "CBSNews247.us", "…"]
@@ -95,7 +95,7 @@ iptv-org-feeds/selected_playlist_by_region/*.m3u 现有 11 个播放列表，运
 - **地区归属以文件为准**，不根据 `tvg-id` 的国家码推断。例如 US 文件里的 `BBCDrama.uk@US` 归入美国，`BBCNews.uk@UKHD` 在英国列表中归入英国。
 - 当前地区顺序：`us, uk, sg, au, jp, kr, in, cn, hk, tw, mo`；页面端在 `assets/js/app.js` 的 `HIDDEN_REGION_CODES = Set(['cn', 'hk', 'tw'])` 中隐藏中国大陆、中国香港、中国台湾三地的频道（配置与 M3U 仍保留，只是不加载、不展示、筛选也不可选）。
 - 精选匹配先比较完整 `tvg-id`（不区分大小写）；没有完整匹配时按 `@` 前的频道部分匹配，同名 `tvg-id` 或同频道条目以配置地区顺序中首次出现者为准；未找到的 ID 会跳过，并在“精选频道”面板底部提示，不阻塞页面。
-- 新增地区：把一个 `<code>_selected.m3u` 放进 `iptv-org-feeds/selected_playlist_by_region/`，并在 `regions` 中加一项即可，刷新立即生效，无需构建或生成快照。
+- 新增地区：把一个 `<code>_selected.m3u` 放进 `playlists/`，并在 `regions` 中加一项即可，刷新立即生效，无需构建或生成快照。
 - 修改频道：直接改 M3U，刷新即可。站点不缓存生成后的频道数据。
 
 ### M3U 解析
@@ -171,7 +171,7 @@ assets/js/labels.js            分类 / 标记 / 协议的中文显示词典
 assets/js/availability.js      纯函数：手动批量检测单源判定、限并发任务、结果缓存与汇总（仅“检测当前可见频道”使用）
 assets/js/player.js            播放器状态机、hls.js / dash.js / mpegts.js / 原生适配
 data/site.json                 品牌与 11 个地区配置
-iptv-org-feeds/selected_playlist_by_region/1_featured.json  22 个精选频道 ID
+playlists/1_featured.json  22 个精选频道 ID
 vendor/                        hls.min.js、dash.all.min.js、mpegts.min.js 与许可证文本
 assets/fonts/                  Barlow Condensed、IBM Plex Mono WOFF2 与 OFL 许可证
 tests/                         Node 单元测试与真实数据校验
@@ -217,7 +217,7 @@ node --test
 
 ## 已知边界
 
-- 不是直播源托管方，也不提供频道内容；频道与源地址均来自 `iptv-org-feeds/selected_playlist_by_region/` 中的第三方列表。请自行确认使用场景的合规性。
+- 不是直播源托管方，也不提供频道内容；频道与源地址均来自 `playlists/` 中的第三方列表。请自行确认使用场景的合规性。
 - 不实现 EPG、收藏 / 账号、评论、通知、PWA 离线播放、播放源在线订阅；不做自动全量健康检查，可用性检测仅在点击“检测当前可见频道”或选中频道时按需执行。
 - 浏览器兼容目标：当前版本的 Chrome / Edge / Firefox / Safari。DASH、MPEG-TS、FLV 与 hls.js 依赖 MSE；iOS 上是否可用取决于系统版本与引擎能力，不支持时会明确报错。
 - 台标与直播源是外部资源，页面无法控制它们的可用性、证书、CORS 配置或地区策略。

@@ -253,7 +253,7 @@ async function fetchSiteConfig() {
 }
 
 /** Featured channel IDs live next to the regional playlists, as a JSON array. */
-const FEATURED_FILE = 'iptv-org-feeds/selected_playlist_by_region/1_featured.json';
+const FEATURED_FILE = 'playlists/1_featured.json';
 
 /**
  * Load the featured shortlist. The file is a plain JSON array of channel
@@ -411,8 +411,8 @@ function showBootError(error) {
   const steps = [
     '确认地址栏中的页面不是通过 file:// 直接打开的。',
     '检查 data/site.json 是否存在、可访问，并且是有效的 JSON。',
-    '检查 iptv-org-feeds/selected_playlist_by_region/1_featured.json 是否存在、可访问，并且是有效的 JSON 数组。',
-    '检查 data/site.json 中列出的 regions 文件与 iptv-org-feeds/selected_playlist_by_region 目录。',
+    '检查 playlists/1_featured.json 是否存在、可访问，并且是有效的 JSON 数组。',
+    '检查 data/site.json 中列出的 regions 文件与 playlists 目录。',
     '点击下方按钮重新加载。',
   ];
   const list = document.createElement('ul');
@@ -702,7 +702,7 @@ function renderRail() {
   const missing = state.catalog.missingFeatured.length;
   dom.featuredMissing.hidden = missing === 0;
   if (missing > 0) {
-    dom.featuredMissing.textContent = `${formatNumber(missing)} 个精选频道未在当前列表中找到，请检查 iptv-org-feeds/selected_playlist_by_region/1_featured.json 或对应 M3U。`;
+    dom.featuredMissing.textContent = `${formatNumber(missing)} 个精选频道未在当前列表中找到，请检查 playlists/1_featured.json 或对应 M3U。`;
   }
 }
 
