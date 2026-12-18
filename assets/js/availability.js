@@ -14,10 +14,9 @@
  */
 import { getPreflightError } from './m3u.js';
 
-const HLS_MARKERS = ['#EXT-X-STREAM-INF', '#EXT-X-TARGETDURATION', '#EXT-X-MEDIA-SEQUENCE', '#EXT-X-PLAYLIST-TYPE'];
 const DASH_MARKERS = ['<MPD', '<mpd', 'urn:mpeg:dash'];
 
-const RESULT_CACHE_VERSION = 1;
+const RESULT_CACHE_VERSION = 2;
 
 /** localStorage-backed TTL cache; degrades to in-memory when storage is unavailable. */
 export class AvailabilityCache {
@@ -149,9 +148,83 @@ export async function runWithin(items, worker, { concurrency = 4, signal, onProg
   return results;
 }
 
-function looksLikeHls(text) {
-  const head = text.trimStart().slice(0, 2000);
-  return head.startsWith('#EXTM3U') || HLS_MARKERS.some((marker) => head.includes(marker));
+// Reserve two slots for playback even while both background scans are running.
+const queue = [];
+let active = 0;
+let background = 0;
+
+function drain() {
+  while (active < 6 && queue.length) {
+    const priority = queue.findIndex(job => job.playback);
+    if (priority < 0 && background >= 4) break;
+    const [job] = queue.splice(Math.max(priority, 0), 1);
+    active++;
+    if (!job.playback) background++;
+    job.start().finally(() => {
+      active--;
+      if (!job.playback) background--;
+      drain();
+    });
+  }
+}
+
+export function inspectSource(channel, options = {}) {
+  const { signal, playback = false } = options;
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      const index = queue.indexOf(job);
+      if (index >= 0) queue.splice(index, 1);
+      resolve({ status: 'cancelled', code: 'aborted' });
+    };
+    const job = { playback, start() {
+      signal?.removeEventListener('abort', cancel);
+      return probe(channel, options).then(resolve, reject);
+    }};
+    if (signal?.aborted) return cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
+    queue.push(job);
+    drain();
+  });
+}
+
+function parseHls(text, base) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.shift()?.trim() !== '#EXTM3U') return null;
+  let kind, segment;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (/^#EXT-X-STREAM-INF:.*\bBANDWIDTH=\d+/.test(line)) kind = 'variant';
+    else if (/^#EXTINF:\s*\d/.test(line)) kind = 'segment';
+    else if (kind && line && !line.startsWith('#')) {
+      let url;
+      try { url = new URL(line, base); } catch { return null; }
+      if (!['http:', 'https:'].includes(url.protocol)) return null;
+      if (kind === 'variant') return { variant: url.href };
+      segment = url.href;
+      kind = null;
+    }
+  }
+  return segment ? { segment, encrypted: /^#EXT-X-KEY:(?!METHOD=NONE)/m.test(text) } : null;
+}
+
+async function readPrefix(response, limit, detectMedia = false) {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const bytes = new Uint8Array(limit);
+  let length = 0;
+  try {
+    while (length < limit) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, limit - length);
+      bytes.set(chunk, length);
+      length += chunk.length;
+      if (detectMedia && sniffBytes(bytes.subarray(0, length)) === 'binary') break;
+    }
+    return bytes.subarray(0, length);
+  } finally {
+    reader.cancel().catch(() => {});
+  }
 }
 
 function looksLikeDash(text) {
@@ -168,7 +241,7 @@ function startsWithBytes(bytes, signature) {
 }
 
 function isTsStream(bytes) {
-  if (!bytes || bytes.length < 188) return false;
+  if (!bytes || bytes.length < 376) return false;
   for (let offset = 0; offset < Math.min(bytes.length, 188 * 6); offset += 188) {
     if (bytes[offset] !== 0x47) return false;
   }
@@ -180,7 +253,9 @@ function sniffBytes(bytes) {
   if (!bytes || bytes.length === 0) return 'unknown';
   if (startsWithBytes(bytes, [0x46, 0x4c, 0x56])) return 'binary'; // FLV
   if (startsWithBytes(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return 'binary'; // WebM / Matroska
-  if (bytes.length > 8 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0 && bytes[3] === 0x18) return 'binary'; // MP4 ftyp
+  if (bytes.length >= 8 && /^(ftyp|styp|moof|mdat|sidx|emsg)$/.test(String.fromCharCode(...bytes.subarray(4, 8)))) return 'binary';
+  if (bytes.length >= 7 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) return 'binary'; // ADTS
+  if (startsWithBytes(bytes, [0x49, 0x44, 0x33])) return 'binary'; // ID3
   if (isTsStream(bytes)) return 'binary';
   return 'unknown';
 }
@@ -199,7 +274,7 @@ function sniffBytes(bytes) {
  * @param {object} channel channel from catalog.js
  * @param {{ pageProtocol?: string, timeoutMs?: number, fetchImpl?: typeof fetch }} [options]
  */
-export async function inspectSource(channel, { pageProtocol = 'http:', timeoutMs = 6000, fetchImpl, signal } = {}) {
+async function probe(channel, { deep = false, pageProtocol = 'http:', timeoutMs = 6000, fetchImpl, signal } = {}) {
   const preflight = getPreflightError(channel, pageProtocol);
   if (preflight) return { status: 'invalid', code: preflight.code };
   if (channel.requiresHeaders) return { status: 'blocked', code: 'requires-headers' };
@@ -208,85 +283,76 @@ export async function inspectSource(channel, { pageProtocol = 'http:', timeoutMs
   const doFetch = fetchImpl || globalThis.fetch?.bind(globalThis);
   if (typeof doFetch !== 'function') return { status: 'unknown', code: 'no-fetch', inconclusive: true };
 
-  const isManifest = channel.protocol === 'hls' || channel.protocol === 'dash';
   const controller = new AbortController();
-  // Remember why the request was aborted: user cancel vs. probe timeout.
-  let abortedByCaller = Boolean(signal?.aborted);
-  const onAbort = () => {
-    abortedByCaller = true;
-    controller.abort();
-  };
+  const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
-  const timerId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const timerId = setTimeout(onAbort, timeoutMs);
+  const unknown = code => ({ status: 'unknown', code, inconclusive: true });
+  const broken = code => ({ status: 'broken', code });
+  const decoder = new TextDecoder();
+  const isHtml = text => /^\s*(<!doctype|<html)/i.test(text);
 
-  try {
-    const response = await doFetch(channel.url, {
-      method: 'GET',
-      mode: 'cors',
-      cache: 'no-store',
-      credentials: 'omit',
+  async function request(url, limit, detectMedia) {
+    if (pageProtocol === 'https:' && /^http:/i.test(url)) {
+      return { error: { status: 'invalid', code: 'mixed-content' } };
+    }
+    const response = await doFetch(url, {
+      method: 'GET', mode: 'cors', cache: 'no-store', credentials: 'omit',
       signal: controller.signal,
     });
-
-    if (!response.ok) return { status: 'broken', code: 'http', httpStatus: response.status };
-    if (response.type === 'opaque') return { status: 'unknown', code: 'opaque', inconclusive: true };
-
-    let buffer;
-    try {
-      buffer = await response.arrayBuffer();
-    } catch {
-      // The headers arrived (so CORS allows the request) but the body could
-      // not be read; treat it as an incomplete answer rather than a failure.
-      return { status: 'unknown', code: 'unreadable-body', inconclusive: true };
+    if (response.type === 'opaque') return { error: unknown('opaque') };
+    if (!response.ok) return { error: { ...broken('http'), httpStatus: response.status } };
+    const bytes = await readPrefix(response, limit, detectMedia);
+    controller.signal.throwIfAborted();
+    if (!bytes.length) return { error: broken('empty-body') };
+    const text = decoder.decode(bytes);
+    // A capped playlist can end mid-URI. Never request the truncated address.
+    if (bytes.length === limit && text.trimStart().startsWith('#EXTM3U')) {
+      return { text: text.slice(0, text.lastIndexOf('\n')), bytes, base: response.url || url };
     }
+    if (isHtml(text)) return { error: broken('html-response') };
+    return { bytes, text, base: response.url || url };
+  }
 
-    const bytes = new Uint8Array(buffer);
-    if (bytes.length === 0) return { status: 'broken', code: 'empty-body' };
-    if (abortedByCaller) return { status: 'cancelled', code: 'aborted' };
-
-    // Only the leading bytes are needed to classify a manifest or container.
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes.slice(0, 2048));
-    const html = /^\s*(<!doctype|<html)/i.test(text);
-
-    if (isManifest) {
-      if (html) return { status: 'broken', code: 'html-response' };
-
-      if (channel.probeTs) {
-        return looksLikeHls(text)
-          ? { status: 'ok', code: 'hls', via: 'ts-probe' }
-          : { status: 'unknown', code: 'not-hls', inconclusive: true };
-      }
-
-      if (channel.protocol === 'hls') {
-        return looksLikeHls(text) ? { status: 'ok', code: 'hls' } : { status: 'broken', code: 'bad-manifest' };
-      }
-
-      return looksLikeDash(text) ? { status: 'ok', code: 'dash' } : { status: 'broken', code: 'bad-manifest' };
+  try {
+    const { protocol, probeTs } = channel;
+    const binary = protocol === 'mpegts' || protocol === 'flv';
+    const first = await request(channel.url, protocol === 'hls' ? 131072 : 2048, binary || probeTs);
+    if (first.error) return first.error;
+    if (protocol === 'dash') return looksLikeDash(first.text) ? { status: 'ok', code: 'dash' } : broken('bad-manifest');
+    if ((binary || probeTs) && sniffBytes(first.bytes) === 'binary') {
+      return { status: 'ok', code: probeTs ? 'mpegts' : protocol };
     }
+    if (!binary && protocol !== 'hls') return { status: 'ok', code: 'native' };
 
-    if (channel.protocol === 'mpegts' || channel.protocol === 'flv') {
-      if (sniffBytes(bytes.slice(0, 2048)) === 'binary') return { status: 'ok', code: channel.protocol };
-      if (html) return { status: 'broken', code: 'html-response' };
-      // HLS mislabelled as .ts is common; it is still playable, so ok.
-      if (looksLikeHls(text)) return { status: 'ok', code: 'hls', via: 'ts-probe' };
-      return { status: 'unknown', code: 'not-media', inconclusive: true };
+    let list = parseHls(first.text, first.base);
+    if (!list) {
+      if (probeTs) return unknown('not-hls');
+      return binary ? unknown('not-media') : broken('bad-manifest');
     }
-
-    // Native formats: a 2xx response is all the browser can verify cheaply.
-    if (html) return { status: 'broken', code: 'html-response' };
-    return { status: 'ok', code: 'native' };
-  } catch (error) {
-    if (abortedByCaller) return { status: 'cancelled', code: 'aborted' };
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      return { status: 'unknown', code: 'timeout', inconclusive: true };
+    const ok = { status: 'ok', code: 'hls' };
+    if (binary || probeTs) ok.via = 'ts-probe';
+    if (!deep) return ok;
+    if (list.variant) {
+      const child = await request(list.variant, 131072, false);
+      if (child.error) return child.error;
+      list = parseHls(child.text, child.base);
+      if (!list?.segment) return broken('bad-manifest');
     }
-    // TypeError from fetch means the request never became readable: a CORS
-    // refusal, DNS failure or dropped connection. We cannot tell which, so the
-    // result is reported as "blocked" (unknown reason) rather than "broken".
+    const sample = await request(list.segment, 16384, true);
+    if (sample.error) return sample.error;
+    if (sniffBytes(sample.bytes) === 'binary') return ok;
+    // Encrypted data has no readable signature. Leave decryption to the player.
+    if (list.encrypted && sample.bytes.length >= 16 && !/^\s*[<{]/.test(sample.text)) return ok;
+    return unknown('not-media');
+  } catch {
+    if (signal?.aborted) return { status: 'cancelled', code: 'aborted' };
+    if (controller.signal.aborted) return unknown('timeout');
     return { status: 'blocked', code: 'cors-or-network', inconclusive: true };
   } finally {
-    globalThis.clearTimeout(timerId);
+    clearTimeout(timerId);
     signal?.removeEventListener('abort', onAbort);
+    controller.abort();
   }
 }
 

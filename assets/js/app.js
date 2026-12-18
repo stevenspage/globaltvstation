@@ -37,7 +37,7 @@ const DEFAULT_BRAND = Object.freeze({
 
 const SEARCH_DEBOUNCE_MS = 150;
 const CHECK_CONCURRENCY = 4;
-const CHECK_TIMEOUT_MS = 6000;
+const CHECK_TIMEOUT_MS = 4000;
 const FEATURED_CACHE_KEY = 'signal-desk:featured-availability';
 const FEATURED_CACHE_TTL_MS = 5 * 60 * 1000;
 const FEATURED_CHECK_CONCURRENCY = 4;
@@ -479,7 +479,7 @@ function setupApp(config, catalog, loadIssues) {
   applyBrand();
   updateCounts();
 
-  state.player = new PlayerController(dom.video, { pageProtocol: window.location.protocol });
+  state.player = new PlayerController(dom.video, { storage: getStorage(), pageProtocol: window.location.protocol });
   state.player.addEventListener('statechange', onPlayerStateEvent);
 
   const initial = decodeQueryState(window.location.search, {
@@ -544,9 +544,7 @@ function maybeAutoPlayFeatured() {
     state.featuredCheck.autoPlayed = true;
     // The tested usable source may be the card's primary or a verified backup.
     const backupSource = entry.backup ? getSourceById(entry.backupChannelId) : null;
-    const startChannel = entry.backup
-      ? getStartChannel(card, backupSource)
-      : (getChannelSource(card, source.id) || card);
+    const startChannel = getStartChannel(card, null, backupSource || source);
     state.player.select(startChannel, { autoplay: true });
     state.selectedId = card.id;
     syncSelectedMarkers();
@@ -725,6 +723,15 @@ function getFeaturedChannels() {
 /* Featured feed availability (checked once per page load)                     */
 /* -------------------------------------------------------------------------- */
 
+function uniqueBackups(card) {
+  const seen = new Set();
+  return (card?.fallbacks || []).filter(item => {
+    if (!item?.url || seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+}
+
 function getFeaturedCache() {
   return new AvailabilityCache({
     key: FEATURED_CACHE_KEY,
@@ -760,6 +767,7 @@ function startFeaturedCheck() {
     }
   }
 
+  maybeAutoPlayFeatured();
   if (fresh.length === 0) {
     state.featuredCheck.done = channels.length;
     updateFeaturedAvailabilityUI();
@@ -792,7 +800,7 @@ function startFeaturedCheck() {
     let finalResult = { ...result, cached: false };
     let primaryError = null;
 
-    if (result && result.status !== 'unknown' && result.status !== 'cancelled') {
+    if (result?.status === 'ok') {
       cache.set(channel.id, { ...result });
     }
 
@@ -802,9 +810,8 @@ function startFeaturedCheck() {
     if (!signal.aborted && result && CHECK_BACKUP_ELIGIBLE.has(result.status)) {
       primaryError = { status: result.status, code: result.code, httpStatus: result.httpStatus };
       const card = state.catalog?.cardBySourceId?.get(channel.id);
-      const backups = (card?.fallbacks ?? [])
-        .filter((item) => item && item.url)
-        .filter((item) => !(item.channelId === channel.id || item.url === channel.url))
+      const backups = uniqueBackups(card)
+        .filter(item => item.channelId !== channel.id && item.url !== channel.url)
         .slice(0, FEATURED_BACKUP_MAX_SOURCES);
       if (backups.length > 0) {
         setFeaturedEntry(channel.id, {
@@ -823,11 +830,11 @@ function startFeaturedCheck() {
           if (batchController.signal.aborted || signal.aborted) return { status: 'cancelled' };
           const probe = await inspectSource(item, {
             pageProtocol: window.location.protocol,
-            timeoutMs: CHECK_TIMEOUT_MS,
+            timeoutMs: 6000, deep: true,
             signal: batchController.signal,
           });
           if (signal.aborted) return { status: 'cancelled' };
-          if (probe.status === 'ok') {
+          if (!winner && probe.status === 'ok') {
             winner = item;
             batchController.abort();
           }
@@ -1651,11 +1658,11 @@ async function runVisibleCheck({ force = false } = {}) {
     // Abort the source request as soon as the user stops the batch.
     const result = await inspectSource(channel, {
       pageProtocol: window.location.protocol,
-      timeoutMs: CHECK_TIMEOUT_MS,
+      timeoutMs: 6000, deep: true,
       signal,
     });
 
-    if (result && result.status !== 'unknown' && result.status !== 'cancelled') {
+    if (result?.status === 'ok') {
       // Cache even if the filter changed mid-flight, so the result is not lost
       // for that channel when it becomes visible again. Timeouts and other
       // inconclusive answers are not cached and can be re-checked next time.
@@ -1673,7 +1680,7 @@ async function runVisibleCheck({ force = false } = {}) {
     // Probe this card's backups right away, in the same worker task. This task
     // keeps its slot until the channel-level verdict is known, so a failed
     // primary does not wait for any other channel to finish.
-    const backups = (card.fallbacks ?? []).filter((item) => item && item.url && item.channelId !== id);
+    const backups = uniqueBackups(card).filter(item => item.channelId !== id);
     if (backups.length === 0) return result;
 
     const primaryError = { status: result.status, code: result.code, httpStatus: result.httpStatus };
@@ -1690,11 +1697,11 @@ async function runVisibleCheck({ force = false } = {}) {
       if (batchController.signal.aborted || signal.aborted) return { status: 'cancelled', item };
       const probe = await inspectSource(item, {
         pageProtocol: window.location.protocol,
-        timeoutMs: CHECK_TIMEOUT_MS,
+        timeoutMs: 6000, deep: true,
         signal: batchController.signal,
       });
       if (signal.aborted) return { status: 'cancelled', item };
-      if (probe.status === 'ok') {
+      if (!winner && probe.status === 'ok') {
         winner = item;
         batchController.abort();
       }
@@ -2116,64 +2123,23 @@ function getPreferredSource(channel) {
 
   for (const entry of candidates) {
     if (!entry || entry.status !== 'ok' || !entry.backup) continue;
-    const source = entry.backupChannelId ? getSourceById(entry.backupChannelId) : null;
-    const url = entry.backupUrl || source?.url;
-    if (!url) continue;
-    return {
-      ...(source || card),
-      id: card.id,
-      url,
-      protocol: entry.backupProtocol || source?.protocol || card.protocol,
-      scheme: entry.backupScheme || source?.scheme || card.scheme,
-      probeTs: Boolean(entry.backupProbeTs ?? source?.probeTs),
-      sourceId: entry.backupChannelId || source?.id || url,
-      title: entry.sourceLabel || source?.title || url,
-    };
+    const source = card.sources?.find(item => item.id === entry.backupChannelId && item.url === entry.backupUrl);
+    if (source) return source;
   }
   return null;
 }
 
-/**
- * The channel object passed to the player. If a check found the primary source
- * dead and a backup source working, the returned wrapper keeps the card's
- * identity (id, name, badges) but starts from the verified backup URL.
- */
-function getStartChannel(channel, explicitBackup = null) {
-  const backup = explicitBackup || getPreferredSource(channel);
-  if (!backup) return channel;
-  const hadSourceFields = Boolean(backup.url) && !backup.protocol;
-  const card = state.catalog?.cardBySourceId?.get(channel.id) || channel;
-  const url = backup.url || channel.url;
-  const sourceIdentity = backup.id || backup.channelId || url;
-  if (channel._startChannel && channel._startChannel.sourceId === sourceIdentity) return channel._startChannel;
-
-  // A raw source keeps its own protocol metadata. Fallback descriptors only
-  // carry a URL, so when the matching source is still in the catalog, use it.
-  const fromCatalog = getSourceById(backup.id) || (channel.sources ?? []).find((item) => item.url === url);
-  const source = fromCatalog || (hadSourceFields ? backup : null);
-  const wrapper = {
-    ...channel,
-    ...(source || {}),
-    id: card.id,
-    name: channel.name,
-    region: (source?.region) || backup.region || channel.region,
-    regionLabel: (source?.regionLabel) || backup.regionLabel || channel.regionLabel,
-    regionEn: (source?.regionEn) || channel.regionEn,
-    quality: (source?.quality) || channel.quality,
-    flags: (source?.flags) || channel.flags,
-    groups: (source?.groups) || channel.groups,
-    primaryGroup: (source?.primaryGroup) || channel.primaryGroup,
-    url,
-    protocol: (source?.protocol) || backup.protocol || channel.protocol,
-    scheme: (source?.scheme) || backup.scheme || channel.scheme,
-    probeTs: Boolean((source?.probeTs) || backup.probeTs || channel.probeTs),
-    originalChannel: card,
-    fallbacks: card.fallbacks || channel.fallbacks || [],
-    sourceId: source?.id || backup.id || sourceIdentity,
-    sourceLabel: backup.title || source?.title || source?.name || '备用源',
+// Always retain the merged card and its full source list, even on direct play.
+function getStartChannel(card, explicit = null, featured = null) {
+  const rememberedId = state.player.history.get(card.id);
+  const remembered = card.sources?.find(item => item.id === rememberedId);
+  const source = explicit || remembered || getPreferredSource(card) || featured;
+  if (!source || source.url === card.url) return card;
+  return {
+    ...card, ...source, id: card.id, name: card.name,
+    originalChannel: card, fallbacks: card.fallbacks,
+    sourceId: source.id, sourceLabel: source.title || source.name,
   };
-  channel._startChannel = wrapper;
-  return wrapper;
 }
 
 function chooseChannel(channelId) {
@@ -2183,7 +2149,7 @@ function chooseChannel(channelId) {
   // A card represents a whole channel; its preferred/primary raw source is the
   // one the player starts with. When that primary fails, the stitched catalog
   // card supplies the remaining source order for automatic failover.
-  const channel = getChannelSource(requested, requested.id) || requested;
+  const channel = requested;
   const startChannel = getStartChannel(channel);
   const previousId = state.selectedId;
   const playerState = state.player.state;
@@ -2344,7 +2310,7 @@ function getOverlayCopy(detail) {
   const { state: stateName, channel, error, reason } = detail;
 
   if (stateName === 'connecting' && channel) {
-    const backup = Boolean(channel.originalChannel && channel.id !== channel.originalChannel.id);
+    const backup = Boolean(channel.originalChannel && channel.url !== channel.originalChannel.url);
     const fromFallback = reason === 'failover';
     return {
       eyebrow: fromFallback || backup ? 'FAILOVER · 正在尝试备用源' : 'TUNING · 正在连接',
@@ -2363,7 +2329,7 @@ function getOverlayCopy(detail) {
     if (reason === 'autoplay') text = '浏览器暂缓了自动播放，点击下方「播放」继续。';
     else if (reason === 'cancelled') text = '已取消连接，点击下方「播放」重新接入。';
 
-    const backup = Boolean(channel.originalChannel && channel.id !== channel.originalChannel.id);
+    const backup = Boolean(channel.originalChannel && channel.url !== channel.originalChannel.url);
     if (backup) text = '当前使用备用源，点击下方「播放」继续。';
 
     return {

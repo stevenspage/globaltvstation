@@ -12,17 +12,14 @@
  * app.js listens for "statechange" events and draws the placeholder UI.
  */
 import { getPreflightError } from './m3u.js';
-import { inspectSource, runWithin } from './availability.js';
+import { AvailabilityCache, inspectSource, runWithin } from './availability.js';
 
 export const CONNECT_TIMEOUT_MS = 15000;
 const STALL_POLL_MS = 1000;
 export const STALL_TIMEOUT_MS = 20000;
 
-/** How many backup sources are probed at the same time (and how many we try at most). */
 export const FAILOVER_CONCURRENCY = 3;
-// Number of *failed* candidate sources per automatic failover run, not the
-// count of successful connections. Keep a bounded 3-per-batch schedule while
-// allowing merged cards with more than nine dead addresses to reach a backup.
+// Includes probes that pass but subsequently fail in the actual player.
 export const FAILOVER_MAX_ATTEMPTS = 15;
 
 /** "Unavailable" error codes that justify trying another source of the same channel. */
@@ -50,11 +47,11 @@ export function isFallbackEligibleError(error) {
  * backup source is only "usable" when the browser can read it and it looks
  * like a manifest/media; CSP-like or CORS blocks are not usable for playback.
  */
-export async function inspectForFailover(source, pageProtocol) {
+export async function inspectForFailover(source, pageProtocol, signal) {
   try {
     return await inspectSource(source, {
       pageProtocol,
-      timeoutMs: CONNECT_TIMEOUT_MS,
+      timeoutMs: 6000, deep: true, playback: true, signal,
     });
   } catch {
     return { status: 'unknown', code: 'probe-error' };
@@ -294,11 +291,14 @@ function classifyMpegtsFailure(lib, type, detail, info, channel, pageProtocol) {
 }
 
 export class PlayerController extends EventTarget {
-  constructor(videoElement, { pageProtocol = globalThis.location?.protocol || 'http:' } = {}) {
+  constructor(videoElement, { storage = null, pageProtocol = globalThis.location?.protocol || 'http:' } = {}) {
     super();
 
     if (!videoElement) throw new Error('PlayerController requires a video element');
 
+    this.history = new AvailabilityCache({
+      key: 'signal-desk:played', storage, ttlMs: 24 * 60 * 60 * 1000,
+    });
     this.video = videoElement;
     this.pageProtocol = pageProtocol;
     this.channel = null;
@@ -323,7 +323,7 @@ export class PlayerController extends EventTarget {
     this.video.addEventListener('playing', this._onPlaying);
     this.video.addEventListener('waiting', this._onWaiting);
     this.video.addEventListener('timeupdate', this._onProgress);
-    this.video.addEventListener('progress', this._onProgress);
+
     this.video.addEventListener('ended', this._onEnded);
     this.video.addEventListener('error', this._onVideoError);
   }
@@ -403,12 +403,15 @@ export class PlayerController extends EventTarget {
     this._teardownEngine();
     this.channel = channel;
     if (sourceLabel) this._sourceLabel = sourceLabel;
-    if (!channel.originalChannel) channel.originalChannel = channel;
+    this._activeSourceId = channel.sourceId || channel.id;
+    this._playedSeconds = 0;
+    this._lastTime = null;
 
     const preflight = getPreflightError(channel, this.pageProtocol);
     if (preflight) {
       this.video.controls = false;
-      this._setState('error', { error: preflight });
+      if (channel.fallbacks?.length) this._failAttempt(token, preflight);
+      else this._setState('error', { error: preflight });
       return;
     }
 
@@ -840,6 +843,7 @@ export class PlayerController extends EventTarget {
     this._clearConnectTimer();
     this._lastProgressAt = performance.now();
     this.video.controls = true;
+    this._lastTime = this.video.currentTime;
     this._startStallWatch();
 
     if (this.state !== 'playing') {
@@ -855,7 +859,17 @@ export class PlayerController extends EventTarget {
   }
 
   _onProgress() {
+    if (!this.engine || this._lastTime === null || this.video.paused) return;
+    const delta = this.video.currentTime - this._lastTime;
+    this._lastTime = this.video.currentTime;
+    if (!(delta > 0)) return;
     this._lastProgressAt = performance.now();
+    if (this._playedSeconds >= 5 || this.video.seeking || delta > 2) return;
+    this._playedSeconds += delta;
+    if (this._playedSeconds >= 5) {
+      this.history.set(this.channel.id, this._activeSourceId);
+      this._stopFailover();
+    }
   }
 
   _onEnded() {
@@ -898,146 +912,63 @@ export class PlayerController extends EventTarget {
     this._exitFullscreen();
     this._teardownEngine();
 
-    // The primary/current source failed: when the channel has other sources,
-    // probe them 3 at a time and switch to the first that answers.
     const channel = this.channel;
-    let allCandidates = [];
-    if (isFallbackEligibleError(error) && channel && Array.isArray(channel.fallbacks)) {
-      allCandidates = channel.fallbacks.filter((item) => item && item.url);
-    }
-
-    if (allCandidates.length > 0) {
-      const run = this._failoverRun || this._startFailoverRun();
-      const remaining = allCandidates.filter((item) => {
-        const key = item.channelId || item.url;
-        return !run.tried.has(key) && item.url !== channel.url;
-      });
-      if (remaining.length > 0 && run.failed < run.maxAttempts) {
+    if (channel && (isFallbackEligibleError(error) || getPreflightError(channel, this.pageProtocol))) {
+      if (this.history.get(channel.id) === this._activeSourceId) {
+        this.history.get(channel.id, { force: true });
+      }
+      const run = this._failoverRun ??= {
+        controller: new AbortController(), tried: new Set(), attempts: 0,
+      };
+      run.tried.add(channel.url);
+      const original = channel.originalChannel || channel;
+      const candidates = original.sources || original.fallbacks || [];
+      const seen = new Set(run.tried);
+      const pending = [];
+      for (const item of candidates) {
+        if (!item?.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        pending.push(item);
+      }
+      if (pending.length && run.attempts < FAILOVER_MAX_ATTEMPTS) {
         this._setState('connecting', { reason: 'failover', sourceLabel: this._sourceLabel, error });
-        this._probeAndUseFallbacks(run, channel, remaining);
+        this._probeAndUseFallbacks(run, pending.slice(0, FAILOVER_MAX_ATTEMPTS - run.attempts));
         return;
       }
     }
-
-    // No usable fallback left: show the last error.
     this._stopFailover();
     this._setState('error', { error });
   }
 
-  /**
-   * Sources of `channel` that still belong to the same tvg-id and have not
-   * been tried in the current failover run.
-   */
-  _fallbackSourcesFor(channel, tried) {
-    if (!channel || typeof channel !== 'object') return [];
-    if (!Array.isArray(channel.fallbacks) || channel.fallbacks.length === 0) return [];
-
-    const triedSet = tried instanceof Set ? tried : new Set(tried || []);
-    return channel.fallbacks
-      .filter((item) => item && item.url)
-      .filter((item) => !triedSet.has(item.channelId || item.url))
-      .filter((item) => {
-        // Never re-try the exact URL that is already playing/being tried.
-        return !(item.url === channel.url && item.tvgId === channel.tvgId);
-      });
-  }
-
-  _startFailoverRun() {
-    if (this._failoverRun) return this._failoverRun;
-    this._failoverRun = {
-      runId: this.attempt + 1,
-      tried: new Map(),
-      failed: 0,
-      controller: new AbortController(),
-      maxAttempts: FAILOVER_MAX_ATTEMPTS,
-    };
-    return this._failoverRun;
-  }
-
   _stopFailover() {
-    const run = this._failoverRun;
+    this._failoverRun?.controller.abort();
     this._failoverRun = null;
-    if (!run) return;
-    try {
-      run.controller.abort();
-    } catch {
-      /* ignore */
-    }
   }
 
-  async _probeAndUseFallbacks(run, channel, fallbacks) {
-    const pending = [];
-    for (const item of fallbacks) {
-      const key = item.channelId || item.url;
-      if (run.tried.has(key)) continue;
-      pending.push(item);
-    }
-    if (pending.length === 0) {
-      this._finishFailover(run, null);
-      return;
-    }
-
-    for (const item of pending) {
-      run.tried.set(item.channelId || item.url, 'pending');
-    }
-
-    // Each round probes up to 3 sources at once; the first usable one wins.
-    const batchController = new AbortController();
-    const runSignal = run.controller.signal;
-    const onRunAbort = () => batchController.abort();
-    runSignal.addEventListener('abort', onRunAbort, { once: true });
-
-    const result = await runWithin(pending, async (item) => {
-      if (batchController.signal.aborted || runSignal.aborted || this._failoverRun !== run) {
-        return { status: 'cancelled', item };
-      }
-      const key = item.channelId || item.url;
-      if (run.tried.get(key) !== 'pending') return { status: 'cancelled', item };
-
-      const probe = await failoverTestHooks.inspect(item, this.pageProtocol);
-      if (runSignal.aborted || this._failoverRun !== run) return { status: 'cancelled', item };
-
+  async _probeAndUseFallbacks(run, pending) {
+    const batch = new AbortController();
+    const stop = () => batch.abort();
+    run.controller.signal.addEventListener('abort', stop, { once: true });
+    let winner;
+    const jobs = runWithin(pending, async item => {
+      run.attempts++;
+      const probe = await failoverTestHooks.inspect(item, this.pageProtocol, batch.signal);
+      if (batch.signal.aborted) return;
+      // Cancelled peers remain eligible if the winner fails to play.
+      run.tried.add(item.url);
       if (probe.status === 'ok') {
-        run.tried.set(key, 'ok');
-        batchController.abort(); // stop the other probes in this batch
-      } else {
-        run.tried.set(key, probe.status || 'failed');
-        run.failed += 1;
+        winner = item;
+        stop();
       }
-      return { status: probe.status, item, probe };
-    }, {
-      concurrency: FAILOVER_CONCURRENCY,
-      signal: batchController.signal,
-    }).catch(() => null);
-    runSignal.removeEventListener('abort', onRunAbort);
-
-    if (!this._failoverRun || this._failoverRun !== run || runSignal.aborted) return;
-    const winner = (result || []).find((entry) => entry && entry.status === 'ok');
-    if (winner) {
-      this._finishFailover(run, winner.item);
-      return;
-    }
-
-    // This batch was unusable: mark anything the cancellation left pending.
-    for (const item of pending) {
-      const key = item.channelId || item.url;
-      if (run.tried.get(key) === 'pending') run.tried.set(key, 'failed');
-    }
-
-    const remaining = (channel.fallbacks || []).filter((item) => {
-      const key = item.channelId || item.url;
-      return item && item.url && !run.tried.has(key) && item.url !== channel.url;
-    });
-    if (remaining.length > 0 && run.failed < run.maxAttempts) {
-      this._probeAndUseFallbacks(run, channel, remaining);
-      return;
-    }
-
-    this._finishFailover(run, null);
-  }
-
-  _finishFailover(run, winner) {
-    if (this._failoverRun === run) this._failoverRun = null;
+    }, { concurrency: FAILOVER_CONCURRENCY, signal: batch.signal });
+    // Commit immediately, even when another transport is slow to acknowledge abort.
+    await Promise.race([jobs, new Promise(resolve => {
+      if (batch.signal.aborted) resolve();
+      else batch.signal.addEventListener('abort', resolve, { once: true });
+    })]);
+    run.controller.signal.removeEventListener('abort', stop);
+    if (this._failoverRun !== run) return;
+    if (!winner) this._stopFailover();
     if (winner) {
       const original = this.channel?.originalChannel || this.channel;
       // Backup entries are raw source records. Use their own protocol/scheme
@@ -1066,7 +997,7 @@ export class PlayerController extends EventTarget {
       error: {
         code: 'source-unavailable',
         label: 'SIGNAL LOST',
-        message: '该频道的所有可用源都无法连接。',
+        message: '本轮未找到可连接的直播源。',
         hint: '可以稍后重试，或换一路频道。',
         canRetry: true,
       },

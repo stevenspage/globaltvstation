@@ -20,5 +20,7 @@ npm-debug.log*
 scripts/
 docs/
 free-tv-feeds/
-tests/
+tests/*
+!tests/availability.test.mjs
+!tests/probes.test.mjs
 iptv-org-feeds/*.md
